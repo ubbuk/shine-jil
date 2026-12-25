@@ -18,6 +18,8 @@
 
   const groupOf = pageId => Object.keys(GROUPS).find(k => GROUPS[k].pages.includes(pageId));
   const docNo = P => parseInt(P.no, 10);
+  // Хавсралт №2 in its official order (01/35 … 35/35 — the PDF stores these pages in reverse, 35 → 1)
+  const ORDER = Object.values(PAGES).sort((a, b) => docNo(a) - docNo(b)).map(P => P.id);
 
   function mount(root) {
     root.classList.add('app');
@@ -26,6 +28,7 @@
     const detailEl = U.htmlEl('div', 'app-detail', null, root);
     detailEl.hidden = true;
     const sourcesEl = U.htmlEl('div', 'app-sources', null, root);
+    let srcRefs = null;   // source panel parts (built on first open)
     sourcesEl.hidden = true;
 
     const hub = PV.createHub(hubEl, UNIFIED, {
@@ -109,11 +112,43 @@
     const hubUi = hubEl.querySelector('.pv-ui');
     speedControl(hubUi, hubUi.querySelector('.pv-btn[title^="Түр зогсоох"]'));
 
+    // Official documents on the main page: the order and its two annexes. The bar sits in the diagram's
+    // header, in the free space between the title and the approval text, so it never covers text.
+    const hubSvg = hubEl.querySelector('.pv-svg');
+    const titleBox = hubSvg.querySelector('.pv-title').getBBox();
+    const apprX = Math.min(...Array.from(hubSvg.querySelectorAll('.pv-approval')).map(t => t.getBBox().x));
+    const navX = titleBox.x + titleBox.width + 24, navW = Math.max(200, apprX - 24 - navX);
+    const navFo = U.svgEl('foreignObject', { x: navX, y: titleBox.y - 2, width: navW, height: titleBox.height + 8, class: 'pv-nav-fo' }, hubSvg.querySelector('.pv-layer--header'));
+    const navBar = U.htmlEl('div', 'pv-nav', null, null);
+    navFo.appendChild(navBar);
+    navBar.addEventListener('pointerdown', e => e.stopPropagation());   // a click here is not a map drag
+    navBar.setAttribute('role', 'navigation');
+    navBar.setAttribute('aria-label', 'Тушаал ба хавсралтууд');
+    [['Тушаал', 'Гүйцэтгэх захирлын 2026.12.24-ний А-59/26 тушаал (эх PDF х.38)', () => showSources('order')],
+     ['Хавсралт №1', 'Компанийн үйл ажиллагааны нэгдсэн зураглал (эх PDF х.37)', () => { if (!sourcesEl.hidden) hideSources(); hub.fit(); }],
+     ['Хавсралт №2', 'Үйл ажиллагааны процессын зураглал: нүүр хуудас ба 35 процесс (эх PDF х.36, 35–1)', () => showSources('annex2')]]
+      .forEach(([label, title, fn]) => {
+        const b = U.htmlEl('button', 'pv-btn pv-nav__btn', label, navBar);
+        b.type = 'button'; b.title = title;
+        b.addEventListener('click', e => { e.stopPropagation(); fn(); });
+      });
+
     // ---------- detail chrome ----------
     const top = U.htmlEl('div', 'dv-top', null, detailEl);
     const backBtn = U.iconButton(top, 'back', 'Нэгдсэн зураглал руу буцах (Esc)', () => close(), 'dv-back');
     const crumb = U.htmlEl('div', 'dv-crumb', null, top);
     const chips = U.htmlEl('div', 'dv-chips', null, top);
+    // Хавсралт №2 navigation: back to the list, previous / next process in official order, PDF page
+    const dvNav = U.htmlEl('div', 'dv-nav', null, top);
+    const navList = U.htmlEl('button', 'dv-nav__list', 'Жагсаалт', dvNav);
+    const navPrev = U.htmlEl('button', null, '‹ Өмнөх', dvNav);
+    const navPdf = U.htmlEl('span', 'dv-nav__pdf', null, dvNav);
+    const navNext = U.htmlEl('button', null, 'Дараах ›', dvNav);
+    [navList, navPrev, navNext].forEach(b => { b.type = 'button'; });
+    navList.title = 'Хавсралт №2 · процессын жагсаалт руу буцах';
+    navList.addEventListener('click', () => close().then(() => showSources('annex2')));
+    navPrev.addEventListener('click', () => { const i = ORDER.indexOf(cur.pageId); if (i > 0) switchPage(ORDER[i - 1]); });
+    navNext.addEventListener('click', () => { const i = ORDER.indexOf(cur.pageId); if (i < ORDER.length - 1) switchPage(ORDER[i + 1]); });
     const stage = U.htmlEl('div', 'dv-stage', null, detailEl);
     const caption = U.htmlEl('div', 'pv-caption dv-caption', null, detailEl);
     caption.setAttribute('aria-live', 'polite');
@@ -174,6 +209,12 @@
       });
       const curChip = chips.querySelector('.is-current');
       if (curChip) curChip.scrollIntoView({ block: 'nearest', inline: 'center' });
+      const P = PAGES[pageId], i = ORDER.indexOf(pageId);
+      navPdf.textContent = P.no.replace(/\s/g, '') + ' · PDF х.' + P.page;
+      navPrev.disabled = i <= 0;
+      navNext.disabled = i >= ORDER.length - 1;
+      navPrev.title = i > 0 ? 'Өмнөх процесс: ' + PAGES[ORDER[i - 1]].title : '';
+      navNext.title = i < ORDER.length - 1 ? 'Дараагийн процесс: ' + PAGES[ORDER[i + 1]].title : '';
     }
 
     // A detail diagram's cinematic engine lives exactly as long as the diagram itself.
@@ -300,18 +341,37 @@
         c.addEventListener('click', () => { cards.querySelectorAll('.src-card').forEach(x => x.classList.toggle('is-current', x === c)); showSource(viewer, key); });
       });
 
-      U.htmlEl('h3', null, 'Хавсралт №2 · 35 процессын зураглал', left);
+      const listHead = U.htmlEl('h3', null, 'Хавсралт №2 · 35 процессын зураглал', left);
+      // search over number, verbatim title, PDF page and the block it belongs to
+      const search = U.htmlEl('input', 'src-search', null, left);
+      search.type = 'search';
+      search.placeholder = 'Процесс хайх: нэр, дугаар, PDF хуудас…';
+      search.setAttribute('aria-label', 'Процесс хайх');
       const list = U.htmlEl('ol', 'src-list', null, left);
-      Object.values(PAGES).sort((a, b) => docNo(a) - docNo(b)).forEach(P => {
+      const empty = U.htmlEl('p', 'src-empty', 'Илэрц олдсонгүй.', left);
+      empty.hidden = true;
+      const items = ORDER.map(pid => {
+        const P = PAGES[pid];
         const li = U.htmlEl('li', null, null, list);
         const b = U.htmlEl('button', null, null, li);
         b.type = 'button';
         U.htmlEl('span', 'src-list__no', P.no.replace(/\s/g, ''), b);
         U.htmlEl('span', 'src-list__title', P.title, b);
         const block = hub.nodeData(groupOf(P.id));
-        U.htmlEl('span', 'src-list__block', (block.num ? block.num + ' ' : '') + (block.title || block.label), b);
+        const meta = U.htmlEl('span', 'src-list__block', null, b);
+        U.htmlEl('span', 'src-list__pdf', 'PDF х.' + P.page, meta);
+        meta.appendChild(document.createTextNode((block.num ? block.num + ' ' : '') + (block.title || block.label)));
+        if (P.kind === 'table') U.htmlEl('span', 'src-list__tag', 'хүснэгт', meta);
         b.addEventListener('click', () => { hideSources(); open(groupOf(P.id), P.id); });
+        return { li, text: [P.no, P.no.replace(/\s/g, ''), P.title, 'PDF х.' + P.page, 'х.' + P.page, block.num || '', block.title || block.label || ''].join(' ').toLowerCase() };
       });
+      search.addEventListener('input', () => {
+        const q = search.value.trim().toLowerCase();
+        let shown = 0;
+        items.forEach(it => { const on = !q || it.text.includes(q); it.li.hidden = !on; if (on) shown++; });
+        empty.hidden = shown > 0;
+      });
+      srcRefs = { cards, search, listHead };
       cards.firstChild.click();
     }
 
@@ -352,9 +412,16 @@
       gsap.from([doc, fig], { opacity: 0, y: 14, duration: dur(0.5), stagger: 0.08, ease: 'power2.out' });
     }
 
-    function showSources() {
+    // view: 'order' (Тушаал) · 'annex2' (Хавсралт №2: cover + full process list) · none (as before)
+    function showSources(view) {
       if (busy) return;
       if (!sourcesEl.firstChild) buildSources();
+      const card = { order: 0, annex2: 1 }[view];
+      if (card != null) srcRefs.cards.children[card].click();
+      if (view === 'annex2') {
+        srcRefs.listHead.scrollIntoView({ block: 'start' });
+        setTimeout(() => srcRefs.search.focus({ preventScroll: true }), 60);
+      }
       sourcesEl.hidden = false;
       hub.setActive(false);
       gsap.fromTo(sourcesEl, { opacity: 0 }, { opacity: 1, duration: dur(0.35) });
