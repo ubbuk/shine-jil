@@ -35,11 +35,11 @@
     a: { id: 1, name: 'Керамик рельеф', key: [-0.5, -0.65, 0.75], lightZ: 10, actDur: 2.4 },
     b: { id: 2, name: 'Шилэн давхарга', key: [-0.45, -0.6, 0.9], lightZ: 12, actDur: 2.2 },
     c: { id: 3, name: 'Эзэлхүүн гэрэл', key: [-0.6, -0.75, 0.55], lightZ: 26, actDur: 1.6 },
-    d: { id: 4, name: 'Кино урсгал', key: [-0.45, -0.62, 0.8], lightZ: 12, actDur: 1.6, pace: 1.35 }
+    d: { id: 4, name: 'Кино урсгал', key: [-0.45, -0.62, 0.8], lightZ: 12, actDur: 1.6, pace: 0.405, travelPace: 0.675, flowK: 2 }   // dwell −70 %, transfer 2× faster
   };
   // Mode D cinematic timeline (seconds, relative to the event that starts each stage)
-  const CINE = { build: 1.2, shockDelay: 0.15, shockDur: 1.6, scanDelay: 0.55, scanDur: 1.1, flareDur: 1.4, drain: 0.6, ext: 40,
-    compDelay: 1.35, compHold: 1.5, compSweep: 1.5, compStay: 0.6, compFade: 1.3 };   // completion sequence at the last step
+  const CINE = { build: 1.2, shockDelay: 0.05, shockDur: 1.6, scanDelay: 0.3, scanDur: 1.1, flareDur: 1.4, drain: 0.6, ext: 40,
+    compDelay: 0.6, compHold: 1.5, compSweep: 1.5, compStay: 0.6, compFade: 1.3 };   // completion sequence at the last step
 
   /*
    * D: which management / support blocks relate to each process step — derived only from the document:
@@ -250,7 +250,7 @@
     uniform vec4 uBuild;        // D: exit point xy, build level, source card index
     uniform float uShockT;      // D: seconds since the shockwave started (-1 none)
     uniform float uLaneOn[MAXL];// D: active-lane tint (drawn here instead of the SVG band, so it stays off the cards)
-    #define MAXR 6
+    #define MAXR 10
     uniform vec4 uRipRect[MAXR];// D: ripple sources (card rects) ...
     uniform vec4 uRipB[MAXR];   //    radius, age (s), amplitude, spatial scale
     uniform int uRipCount;
@@ -748,11 +748,18 @@
     uniform vec4 uNode[MAXN];
     uniform vec4 uNodeB[MAXN];
     uniform int uNodeCount;
-    uniform vec4 uShockRect;
-    uniform vec3 uShock;         // radius, t (0..1), on
+    uniform vec4 uShockRect, uShockRect2;
+    uniform vec3 uShock, uShock2; // radius, t (0..1), on — latest and previous activation
     uniform float uMaskE;        // 1: keep energy off the cards (cards are SVG); 0: cards are drawn in WebGL (D)
     varying vec2 vUv;
     float sdRR(vec2 p, vec4 r, float rad) { vec2 h = r.zw * 0.5; vec2 q = abs(p - r.xy - h) - h + rad; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad; }
+    vec2 shockOff(vec2 p, vec4 rect, vec3 sh, float m) {   // previous activation's wave (D)
+      if (sh.z < 0.5 || sh.y >= 1.0) return vec2(0.0);
+      float s = sdRR(p, rect, sh.x), R = 4.0 + 320.0 * (1.0 - pow(1.0 - sh.y, 3.0)), x = (s - R) / 16.0;
+      vec2 g = normalize(vec2(sdRR(p + vec2(0.5, 0.0), rect, sh.x) - sdRR(p - vec2(0.5, 0.0), rect, sh.x), sdRR(p + vec2(0.0, 0.5), rect, sh.x) - sdRR(p - vec2(0.0, 0.5), rect, sh.x)) + 1e-6);
+      vec2 off = g * (-2.0 * x * exp(-x * x)) * 7.0 * pow(1.0 - sh.y, 1.5) * m;
+      return vec2(off.x, -off.y) / uView.zw;
+    }
     void main() {
       vec2 p = uView.xy + vec2(vUv.x, 1.0 - vUv.y) * uView.zw;
       float m = 1.0;
@@ -761,6 +768,7 @@
         m *= mix(1.0, smoothstep(-0.5 * uPx, 0.5 * uPx, sdRR(p, uNode[i], uNodeB[i].x)), uNodeB[i].z);
       }
       vec2 uv = vUv;
+      uv -= shockOff(p, uShockRect2, uShock2, m);
       if (uShock.z > 0.5 && uShock.y < 1.0) {   // screen-space refraction of the shockwave
         float s = sdRR(p, uShockRect, uShock.x);
         float R = uShockRect.w > 0.0 && uMaskE < 0.5 ? 4.0 + 320.0 * (1.0 - pow(1.0 - uShock.y, 3.0)) : 6.0 + 340.0 * (1.0 - pow(1.0 - uShock.y, 3.0));
@@ -786,7 +794,7 @@
     attribute float aS, aSide;   // position along the trail (0 head .. 1 tail), side
     attribute vec4 iData;        // seed, speed factor, lane, family
     uniform sampler2D tPath;     // connector samples: row = edge, 256 columns of xy
-    uniform float uRow, uLen, uTime, uHead, uTail, uI, uPx, uExt;
+    uniform float uRow, uLen, uTime, uHead, uTail, uI, uPx, uExt, uFlowK;
     varying float vA, vSide, vFam;
     float h11(float x) { return fract(sin(x * 127.1 + 311.7) * 43758.5453); }
     float vnoise(vec2 p) {
@@ -805,7 +813,7 @@
     void main() {
       float seed = iData.x, spd = iData.y, lane = iData.z, fam = iData.w;
       float hv = h11(seed * 91.7), hs = h11(seed * 53.3), hl = h11(seed * 17.9);
-      float speed = (fam < 0.5 ? 250.0 : fam < 1.5 ? 165.0 : 115.0) * spd * (0.75 + 0.5 * hv);   // variable velocity
+      float speed = (fam < 0.5 ? 250.0 : fam < 1.5 ? 165.0 : 115.0) * spd * (0.75 + 0.5 * hv) * uFlowK;   // variable velocity
       float trail = fam < 0.5 ? 24.0 : fam < 1.5 ? 40.0 : 64.0;
       float span = uLen + uExt * 2.0 + trail + 20.0;
       float uh = mod(seed * span + uTime * speed, span) - uExt - 10.0;
@@ -1024,7 +1032,7 @@
       uActDur: { value: MODE.actDur }, uCyan: { value: CYAN }, uTint: { value: TINT },
       uNodeFx: { value: v4s(MAXN).map(v => v.set(0, -1, 0, 0)) }, uBuild: { value: new THREE.Vector4() }, uShockT: { value: -1 },
       uLaneOn: { value: new Array(MAXL).fill(0) },
-      uRipRect: { value: v4s(6) }, uRipB: { value: v4s(6) }, uRipCount: { value: 0 }, uFlow: { value: new THREE.Vector2(1, 0) }
+      uRipRect: { value: v4s(10) }, uRipB: { value: v4s(10) }, uRipCount: { value: 0 }, uFlow: { value: new THREE.Vector2(1, 0) }
     }, geo);
     const pad = 2000;
     const surface = new THREE.Mesh(new THREE.PlaneGeometry(W + pad * 2, H + pad * 2),
@@ -1093,6 +1101,11 @@
       new THREE.ShaderMaterial(Object.assign({ defines, uniforms: actU, vertexShader: WORLD_VS, fragmentShader: ACT_FS }, ADD)));
     actMesh.visible = false;
     sceneE.add(actMesh);
+    const actU2 = Object.fromEntries(Object.entries(actU).map(([k, v]) => [k, k === 'uTime' || k === 'uCyan' ? v : { value: v.value && v.value.clone ? v.value.clone() : v.value }]));
+    const actMesh2 = new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
+      new THREE.ShaderMaterial(Object.assign({ defines, uniforms: actU2, vertexShader: WORLD_VS, fragmentShader: ACT_FS }, ADD)));
+    actMesh2.visible = false;
+    sceneE.add(actMesh2);
 
     // ---------- Mode D: particle stream, build-up spiral, flare, build core ----------
     const CIN = MODE.id === 4;
@@ -1111,7 +1124,7 @@
       for (let i = 0; i < 300; i++) inst.push([rnd(), 0.8 + rnd() * 0.4, i % 2 ? 1 : -1, 1]);           // helical filaments
       for (let i = 0; i < 140; i++) inst.push([rnd(), 0.7 + rnd() * 0.5, rnd() > 0.5 ? 1 : -1, 2]);      // outer sparks
       const streamU = { tPath: { value: tPath }, uRow: { value: 0 }, uLen: { value: 1 }, uTime: time, uHead: { value: -99 }, uTail: { value: -99 },
-        uI: { value: 0 }, uPx: { value: 1 }, uExt: { value: CINE.ext }, uCyan: { value: CYAN } };
+        uI: { value: 0 }, uPx: { value: 1 }, uExt: { value: CINE.ext }, uFlowK: { value: MODE.flowK || 1 }, uCyan: { value: CYAN } };
       const stream = new THREE.Mesh(trailGeometry(14, inst), new THREE.ShaderMaterial(Object.assign({ uniforms: streamU, vertexShader: STREAM_VS, fragmentShader: TRAIL_FS, side: THREE.DoubleSide }, ADD)));
       stream.frustumCulled = false; stream.visible = false;
       const spInst = [];
@@ -1159,6 +1172,7 @@
       uBloom: { value: 1.2 }, uPx: { value: 1 }, uEnergy: { value: 0 }, uView: { value: new THREE.Vector4() },
       uNode: geo.uNode, uNodeB: geo.uNodeB, uNodeCount: geo.uNodeCount,
       uShockRect: { value: new THREE.Vector4() }, uShock: { value: new THREE.Vector3(10, 1, MODE.id >= 3 ? 1 : 0) },
+      uShockRect2: { value: new THREE.Vector4() }, uShock2: { value: new THREE.Vector3(10, 1, MODE.id === 4 ? 1 : 0) },
       uMaskE: { value: MODE.id === 4 ? 0 : 1 }
     };
     const compMat = new THREE.ShaderMaterial(Object.assign({ uniforms: compU, vertexShader: QUAD_VS, fragmentShader: COMPOSITE_FS }, OPAQUE));
@@ -1187,12 +1201,13 @@
     const glow = {};          // nodeId -> { v, target }
     let travel = null;        // { id, p, ended }
     let act = null;           // { idx, t }
+    let prevAct = null;       // D: the previous activation keeps fading while the next one runs
 
     function onActivate(id) {
       if (!started) { started = true; startedAt = clock; }
       for (const k in glow) if (k !== id) glow[k].target = 0;
       (glow[id] = glow[id] || { v: 0 }).target = 1;
-      if (nodeIndex[id] != null) act = { idx: nodeIndex[id], t: 0 };
+      if (nodeIndex[id] != null) { if (act && act.idx !== nodeIndex[id]) prevAct = act; act = { idx: nodeIndex[id], t: 0 }; }
       if (cine && nodeIndex[id] != null) {
         const i = nodeIndex[id];
         cine.path.push({ kind: 'node', ref: i });
@@ -1240,14 +1255,17 @@
       if (!cine || nodeIndex[id] == null) return;
       // reaching the last process step closes the workflow: hold a little longer for the completion sweep
       const completes = id === cine.lastStep && cine.path.some(s => s.kind === 'edge');
+      let extra = 0;
       if (completes) {
-        if (hold) hold.extra = CINE.compHold;
+        extra = Math.max(0, CINE.compDelay + CINE.compSweep + CINE.compStay - dur);   // the sweep finishes before the walkthrough moves on
+        if (hold) hold.extra = extra;
         let pos = 0;
         const seq = cine.path.map(s => { const len = s.kind === 'edge' ? s.ref.e.len : 40; const it = Object.assign({ start: pos, len }, s); pos += len; return it; });
         cine.comp = { t: -CINE.compDelay, seq, total: pos, rippled: false };
       }
+      const total = dur + extra, bd = Math.min(CINE.build, total * 0.75);   // build-up fits the dwell
       cine.build = next && edgeById[next]
-        ? { node: nodeIndex[id], edge: edgeById[next], t0: clock + Math.max(0.3, dur + (completes ? CINE.compHold : 0) - CINE.build), lvl: 0, released: false }
+        ? { node: nodeIndex[id], edge: edgeById[next], dur: bd, t0: clock + Math.max(0.05, total - bd), lvl: 0, released: false }
         : null;
     }
     function onClear() {
@@ -1263,7 +1281,7 @@
     hub.on('playing', onPlaying);
     hub.on('dwell', onDwell);
     hub.on('speed', onSpeed);
-    if (CIN && hub.setPace) hub.setPace(MODE.pace);
+    if (CIN && hub.setPace) hub.setPace(MODE.pace, MODE.travelPace);
     // attached mid-tour (mode switch): pick up the card that is active right now
     const curActive = svg.querySelector('.pv-node.is-active');
     if (curActive && nodeIndex[curActive.dataset.id] != null) { glow[curActive.dataset.id] = { v: 1, target: 1 }; }
@@ -1335,6 +1353,15 @@
         compU.uShockRect.value.copy(n); compU.uShock.value.x = r; compU.uShock.value.y = st < 0 ? 1 : Math.min(1, st / MODE.actDur);
         surfU.uShockT.value = CIN && st >= 0 && st < CINE.shockDur ? st : -1;
       } else { surfU.uActB.value.y = -1; actMesh.visible = false; compU.uShock.value.y = 1; surfU.uShockT.value = -1; }
+      if (CIN && prevAct && !reduced && prevAct.t < MODE.actDur + 1) {
+        prevAct.t += adt;
+        const n = geo.uNode.value[prevAct.idx], r = geo.uNodeB.value[prevAct.idx].x, st = prevAct.t - CINE.shockDelay;
+        actU2.uRect.value.copy(n); actU2.uRad.value = r; actU2.uT.value = st; actU2.uI.value = 0;
+        actMesh2.position.set(n.x + n.z / 2, -(n.y + n.w / 2), 10);
+        actMesh2.scale.set(n.z + 720, n.w + 720, 1);
+        actMesh2.visible = st < MODE.actDur;
+        compU.uShockRect2.value.copy(n); compU.uShock2.value.x = r; compU.uShock2.value.y = st < 0 ? 1 : Math.min(1, st / MODE.actDur);
+      } else { actMesh2.visible = false; compU.uShock2.value.y = 1; }
 
       // D: build-up → stream → arrival flare (shockwave + scan are keyed to the activation above)
       if (cine) {
@@ -1347,14 +1374,15 @@
         nodeIds.forEach((id, i) => {
           const fx = surfU.uNodeFx.value[i];
           fx.x = glow[id] ? glow[id].v : 0;
-          fx.y = act && act.idx === i && !reduced ? (act.t - CINE.scanDelay) / CINE.scanDur : -1;
+          const sa = act && act.idx === i ? act : prevAct && prevAct.idx === i ? prevAct : null;   // the previous scan finishes while the next card starts
+          fx.y = sa && !reduced ? (sa.t - CINE.scanDelay) / CINE.scanDur : -1;
           if (fx.y >= 1) fx.y = -1;
         });
         const b = C2.build;
         let lvl = 0;
         if (b && !reduced) {
           if (b.released) b.lvl = Math.max(0, b.lvl - dt * 4);
-          else if (clock >= b.t0) b.lvl = Math.min(1, b.lvl + adt / 1.1);
+          else if (clock >= b.t0) b.lvl = Math.min(1, b.lvl + adt / (b.dur * 0.9));
           lvl = b.lvl * b.lvl * (3 - 2 * b.lvl);
           if (b.released && b.lvl <= 0) C2.build = null;
           const [ex, ey] = b.edge.e.at(0), [fx2, fy2] = b.edge.e.at(Math.min(1, 4 / b.edge.e.len));
@@ -1414,11 +1442,11 @@
           const q = C2.pending[i];
           if (clock < q.at) continue;
           C2.pulse[q.idx] = { t: 0, w: q.w };
-          C2.ripples.push({ idx: q.idx, age: 0, amp: 0.32 * q.w, scale: 0.5 });
+          if (q.w >= 1) C2.ripples.push({ idx: q.idx, age: 0, amp: 0.32, scale: 0.5 });   // direct relations answer with their own small wave
           C2.pending.splice(i, 1);
         }
         C2.ripples.forEach(r => { r.age += adt; });
-        C2.ripples = C2.ripples.filter(r => r.age < 3.2).slice(-6);
+        C2.ripples = C2.ripples.filter(r => r.age < 3.0).slice(-10);
         const rr = reduced ? [] : C2.ripples;
         surfU.uRipCount.value = rr.length;
         rr.forEach((r, k) => { surfU.uRipRect.value[k].copy(geo.uNode.value[r.idx]); surfU.uRipB.value[k].set(geo.uNodeB.value[r.idx].x, r.age, r.amp, r.scale); });
@@ -1460,7 +1488,7 @@
 
       // energy
       if (started) ambient = Math.min(1, ambient + dt * 0.8);
-      let energy = actMesh.visible || (cine && (cine.stream.visible || cine.spiral.visible || cine.flare.m.visible || cine.dstCore.m.visible));
+      let energy = actMesh.visible || actMesh2.visible || (cine && (cine.stream.visible || cine.spiral.visible || cine.flare.m.visible || cine.dstCore.m.visible));
       E.forEach((x, k) => {
         x.ambU.uAmb.value = ambient;
         if (x.shU) x.shU.uA.value = 0.13 * ambient;
@@ -1523,7 +1551,7 @@
       [sceneS, sceneE].forEach(sc => sc.traverse(o => { if (o.material) o.material.dispose(); }));
       [rtS, rtE, rtH, rtAO, rtHl, rtAOl].concat(bloomRT).forEach(r => r.dispose());
       [heightMat, aoMat, blurMat, compMat].forEach(m => m.dispose());
-      quad.geometry.dispose(); surface.geometry.dispose(); actMesh.geometry.dispose();
+      quad.geometry.dispose(); surface.geometry.dispose(); actMesh.geometry.dispose(); actMesh2.geometry.dispose();
       renderer.dispose();
       cv.remove();
       container.classList.remove('pv--gl');   // SVG sheet + grid come back exactly as before

@@ -134,7 +134,7 @@
   function create(container, D, options) {
     const opts = Object.assign({ autoplay: true, groups: {}, pages: {}, onOpen: null, onSources: null, fullscreenTarget: null }, options);
     const motion = window.ProcessViz.util.motion;
-    const state = { reduced: motion.reduced, follow: false, ambient: false, introDone: false, active: true, pace: 1 };
+    const state = { reduced: motion.reduced, follow: false, ambient: false, introDone: false, active: true, pace: 1, travelPace: 1 };
     const full = { x: 0, y: 0, w: D.width, h: D.height };
     const ticker = new Ticker();
     ticker.start();
@@ -662,7 +662,7 @@
       e.hot.style.transition = 'none';
       emit('travel', e.id, 0, 'start');
       if (!state.reduced) tokenG.style.opacity = 1;
-      const dur = state.reduced ? 0.3 : Math.min(2.6, Math.max(1.1, e.s.len / 150)) * state.pace;
+      const dur = state.reduced ? 0.3 : Math.min(2.6, Math.max(1.1, e.s.len / 150)) * state.travelPace;
       const ok = await tween(ticker, {
         duration: dur, token: tok, easing: ease.inOutCubic,
         update: p => {
@@ -742,7 +742,8 @@
       },
       setActive(on) { state.active = on; },
       /* Walkthrough tempo multiplier (1 = original timing); used by the cinematic WebGL mode. */
-      setPace(p) { state.pace = p > 0 ? p : 1; },
+      /* dwell tempo; the energy transfer can have its own (defaults to the same) */
+      setPace(p, travel) { state.pace = p > 0 ? p : 1; state.travelPace = travel > 0 ? travel : state.pace; },
       /* Playback speed for the entrance, the walkthrough and any listening effect layer. */
       setSpeed(s) {
         ticker.speed = s > 0 ? s : 1;
