@@ -125,8 +125,7 @@
     navBar.setAttribute('role', 'navigation');
     navBar.setAttribute('aria-label', 'Тушаал ба хавсралтууд');
     [['Тушаал', 'Гүйцэтгэх захирлын 2026.12.24-ний А-59/26 тушаал (эх PDF х.38)', () => showSources('order')],
-     ['Хавсралт №1', 'Компанийн үйл ажиллагааны нэгдсэн зураглал (эх PDF х.37)', () => { if (!sourcesEl.hidden) hideSources(); hub.fit(); }],
-     ['Хавсралт №2', 'Үйл ажиллагааны процессын зураглал: нүүр хуудас ба 35 процесс (эх PDF х.36, 35–1)', () => showSources('annex2')]]
+     ['Хавсралт', 'Хавсралт №1, №2: эх нүүр хуудас (PDF х.36) ба 35 процессын жагсаалт', () => showSources('annex2')]]
       .forEach(([label, title, fn]) => {
         const b = U.htmlEl('button', 'pv-btn pv-nav__btn', label, navBar);
         b.type = 'button'; b.title = title;
@@ -378,19 +377,10 @@
     function showSource(viewer, key) {
       const s = SOURCES[key];
       viewer.innerHTML = '';
-      viewer.classList.toggle('src-viewer--scan', key === 'order');   // the order: original scan only, centred and large
-      const doc = key === 'order' ? null : U.htmlEl('article', 'src-doc', null, viewer);
-      if (key === 'order') {
-        // no transcription: the official scan is shown as is
-      } else if (key === 'cover') {
-        const cover = U.htmlEl('div', 'src-cover', null, doc);
-        U.htmlEl('p', 'src-cover__company', s.company, cover);
-        U.htmlEl('h4', null, s.title, cover);
-        U.htmlEl('p', 'src-cover__sub', s.subtitle, cover);
-        const flow = U.htmlEl('div', 'src-cover__flow', null, cover);
-        s.legend.forEach((t, i) => { if (i) U.htmlEl('span', 'src-cover__arrow', '→', flow); U.htmlEl('span', 'src-cover__box src-cover__box--' + i, t, flow); });
-        U.htmlEl('p', 'src-cover__approval', s.approval + ' · ' + s.year, cover);
-      } else {
+      const scanOnly = key === 'order' || key === 'cover';   // the order and the stamped annex cover: original scan only, centred and large
+      viewer.classList.toggle('src-viewer--scan', scanOnly);
+      const doc = scanOnly ? null : U.htmlEl('article', 'src-doc', null, viewer);
+      if (!scanOnly) {
         U.htmlEl('h4', null, s.title, doc);
         U.htmlEl('p', null, 'Хавсралт №1 — энэ зураглал нь интерактив нэгдсэн зураглалын эх хуудас.', doc);
         const go = U.htmlEl('button', 'src-go', 'Нэгдсэн зураглал руу', doc);
