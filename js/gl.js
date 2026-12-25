@@ -279,6 +279,7 @@
     uniform vec4 uBgRect[MAXB], uBgCol[MAXB];
     uniform float uBgRad[MAXB];
     uniform int uBgCount;
+    uniform float uDecor;                // Mode D theme: silver-blue industrial surround outside the sheet
     #define MAXR 10
     uniform vec4 uRipRect[MAXR];// D: ripple sources (card rects) ...
     uniform vec4 uRipB[MAXR];   //    radius, age (s), amplitude, spatial scale
@@ -298,6 +299,61 @@
       float f = mod(x, P), a = f - px * 0.5, b = f + px * 0.5;
       return clamp((max(0.0, min(b, w) - max(a, 0.0)) + max(0.0, min(b, P + w) - max(a, P))) / px, 0.0, 1.0);
     }
+    // ---- Silver Blue Industrial surround (window-anchored, drawn only outside the diagram sheet) ----
+    // box with 45° chamfered corners (signed distance; q relative to the centre)
+    float chamferBox(vec2 q, vec2 hs, float ch) {
+      vec2 d = abs(q) - hs;
+      float box = length(max(d, 0.0)) + min(max(d.x, d.y), 0.0);
+      return max(box, (abs(q.x) + abs(q.y) - (hs.x + hs.y - ch)) * 0.70711);
+    }
+    float hexEdge(vec2 p) {   // 0 at a hexagon centre → 0.5 on its edge (pointy hex grid, unit cells)
+      vec2 r = vec2(1.0, 1.7320508), h = r * 0.5;
+      vec2 a = mod(p, r) - h, b = mod(p - h, r) - h;
+      vec2 g = abs(dot(a, a) < dot(b, b) ? a : b);
+      return max(dot(g, vec2(0.5, 0.8660254)), g.x);
+    }
+    vec3 decorAt(vec2 c) {
+      vec2 S = uCss, q = c - S * 0.5;
+      // brushed silver-blue metal (#8FAAB7 → #B5CAD4) with a broad reflection band and soft ambient light
+      float t = clamp(0.55 * c.x / S.x + 0.45 * (1.0 - c.y / S.y), 0.0, 1.0);
+      vec3 col = mix(vec3(143.0, 170.0, 183.0) / 255.0, vec3(181.0, 202.0, 212.0) / 255.0, smoothstep(0.05, 0.95, t));
+      col += (noise(vec2((c.x + c.y) * 0.004, (c.x - c.y) * 0.55)) - 0.5) * 0.022;
+      col += vec3(0.055) * exp(-pow(((c.x - c.y * 0.6) / S.x - 0.58) * 3.5, 2.0));
+      col *= 0.93 + 0.07 * (1.0 - smoothstep(0.2, 1.1, length((c - S * vec2(0.55, 0.4)) / S)));
+      // chamfered plates along the window edges: engraved lines with a light lip
+      float f1 = chamferBox(q, S * 0.5 - 12.0, 150.0), f2 = chamferBox(q, S * 0.5 - 30.0, 215.0);
+      col = mix(col, col * 1.035 + 0.015, smoothstep(-1.0, 1.0, f2));
+      float l1 = 1.0 - smoothstep(0.5, 1.3, abs(f1)), l2 = 1.0 - smoothstep(0.5, 1.3, abs(f2));
+      col = mix(col, col * 0.76, l1 * 0.65);
+      col = mix(col, vec3(1.0), (1.0 - smoothstep(0.5, 1.4, abs(f1 + 1.7))) * 0.4);
+      col = mix(col, col * 0.8, l2 * 0.5);
+      col = mix(col, vec3(1.0), (1.0 - smoothstep(0.5, 1.4, abs(f2 + 1.7))) * 0.25);
+      // diagonal plate edges cutting each corner, and short 45° tech traces
+      vec2 a = abs(q);
+      float dg = abs(a.x + a.y - (S.x + S.y) * 0.5 + 300.0) * 0.70711;
+      float tr = abs(a.x - a.y - (S.x - S.y) * 0.5) * 0.70711 + max(0.0, max(S.x * 0.5 - a.x - 330.0, 0.0));
+      col = mix(col, col * 0.8, (1.0 - smoothstep(0.5, 1.3, dg)) * 0.45 * step(f2, 0.0));
+      col = mix(col, vec3(1.0), (1.0 - smoothstep(0.5, 1.4, abs(dg - 1.6))) * 0.22 * step(f2, 0.0));
+      // fine hexagon fields in the corners
+      for (int k = 0; k < 4; k++) {
+        vec2 cc = vec2(k == 1 || k == 3 ? S.x : 0.0, k >= 2 ? S.y : 0.0);
+        float m = 1.0 - smoothstep(110.0, 300.0, length(c - cc));
+        if (m <= 0.0) continue;
+        float e = smoothstep(0.44, 0.49, hexEdge(c / 17.0));
+        col = mix(col, col * 0.8, e * m * 0.75);
+        col = mix(col, vec3(1.0), smoothstep(0.40, 0.44, hexEdge(c / 17.0)) * (1.0 - e) * m * 0.3);
+      }
+      // thin cyan illumination in the frame's chamfers and corner traces
+      float chamf = step(a.x + a.y - (S.x + S.y) * 0.5 + 150.0, 2.0) * step(-60.0, a.x + a.y - (S.x + S.y) * 0.5 + 150.0);
+      float cy = exp(-abs(f1) / 0.9) * chamf + exp(-tr / 0.9) * step(f2, -4.0) * (1.0 - smoothstep(60.0, 220.0, S.x * 0.5 - a.x));
+      float along = (a.x - a.y - (S.x - S.y) * 0.5) * 0.70711;   // position along the corner diagonals
+      cy += exp(-dg / 0.9) * step(f2, 0.0) * smoothstep(-150.0, -90.0, along) * (1.0 - smoothstep(-20.0, 40.0, along));
+      vec3 ice = vec3(0.86, 0.98, 1.0), cyan = vec3(0.0, 0.72, 0.83);
+      col = mix(col, mix(cyan, ice, 0.55), clamp(cy, 0.0, 1.0) * 0.9);
+      col += cyan * (exp(-abs(f1) / 7.0) * chamf * 0.22);
+      return clamp(col, 0.0, 1.0);
+    }
+
     vec3 gridOver(vec3 c, vec2 p) {
       float ga = uGrid.z * (1.0 - (1.0 - lineCov(p.x, uPx)) * (1.0 - lineCov(p.y, uPx)));
       return mix(c, uGridC, ga);
@@ -431,7 +487,8 @@
       vec2 css = vec2(gl_FragCoord.x / uDpr, uCss.y - gl_FragCoord.y / uDpr);
       vec3 bg = bgAt(css);
       float sd = sdRR(p, uSheet, uSheetR);
-      vec3 orig = sheetOver(gridOver(bg, p), sd);
+      if (uDecor > 0.5) bg = mix(bg, decorAt(css), clamp(0.5 + sd / uPx, 0.0, 1.0));   // surround only outside the diagram sheet
+      vec3 orig = sheetOver(uDecor > 0.5 ? mix(bg, gridOver(bg, p), clamp(0.5 - sd / uPx, 0.0, 1.0)) : gridOver(bg, p), sd);
     #if MODE == 4
       for (int i = 0; i < MAXL; i++) { if (i >= uLaneCount) break;
         orig = mix(orig, uCyan, uLaneTint * uLaneOn[i] * clamp(0.5 - sdRR(p, uLane[i], 10.0) / uPx, 0.0, 1.0)); }
@@ -1033,15 +1090,11 @@
       sheet: { x: 16, y: 10, w: W - 32, h: H - 20, r: 14, fill: 0.58, stroke: 0.95, strokeW: 1.2 },
       rects: [], laneTint: 0.055
     }, C.look || {});
-    // Mode D theme: Graphite Gray (#53616D) page background on every diagram; card fronts stay white/silver
+    // Mode D theme: Silver Blue Industrial — light diagram sheet on a silver blue-gray metallic surround
+    // (#8FAAB7 → #B5CAD4) with engraved frame lines, corner hexagons and thin cyan illumination outside the sheet.
     if (MODE.id === 4) {
-      LOOK.bg = Object.assign({}, LOOK.bg, { c0: [94, 108, 120], c1: [83, 97, 109], c2: [72, 85, 95] });
-      LOOK.grid = Object.assign({}, LOOK.grid, { color: [112, 126, 138], alpha: 0.45 });
-      LOOK.sheet = Object.assign({}, LOOK.sheet, { fill: 0.05, stroke: 0.16 });
-      LOOK.rects = LOOK.rects.map(r => {
-        const cls = r.el ? r.el.getAttribute('class') : '';
-        return Object.assign({}, r, { rgba: [1, 1, 1, /lanes__col/.test(cls) ? 0.06 : /header__band/.test(cls) ? 0.05 : 0.03] });
-      });
+      LOOK.bg = Object.assign({}, LOOK.bg, { c0: [181, 202, 212], c1: [163, 187, 198], c2: [143, 170, 183] });
+      LOOK.sheet = Object.assign({}, LOOK.sheet, { fill: 0.8 });
     }
     const c3v = a => new THREE.Vector3(a[0] / 255, a[1] / 255, a[2] / 255);
     const DPU = Math.min(DPU_MAX, 2600 / (W + 80));
@@ -1159,7 +1212,7 @@
       uSheetL: { value: new THREE.Vector3(LOOK.sheet.fill, LOOK.sheet.stroke, LOOK.sheet.strokeW / 2) },
       uBgRect: { value: v4s(MAXB).map((v, i) => { const r = LOOK.rects[i]; return r ? v.set(r.x, r.y, r.w, r.h) : v; }) },
       uBgCol: { value: v4s(MAXB).map((v, i) => { const r = LOOK.rects[i]; return r ? v.set(r.rgba[0], r.rgba[1], r.rgba[2], r.rgba[3]) : v; }) },
-      uBgRad: { value: Array.from({ length: MAXB }, (_, i) => (LOOK.rects[i] || {}).r || 0) }, uBgCount: { value: Math.min(MAXB, LOOK.rects.length) },
+      uBgRad: { value: Array.from({ length: MAXB }, (_, i) => (LOOK.rects[i] || {}).r || 0) }, uBgCount: { value: Math.min(MAXB, LOOK.rects.length) }, uDecor: { value: MODE.id === 4 ? 1 : 0 },
       uRipRect: { value: v4s(10) }, uRipB: { value: v4s(10) }, uRipCount: { value: 0 }, uFlow: { value: new THREE.Vector2(1, 0) }
     }, geo);
     const pad = 2000;
