@@ -409,6 +409,7 @@
     function showSources(view) {
       if (busy) return;
       if (!sourcesEl.firstChild) buildSources();
+      sourcesEl.firstChild.classList.toggle('src-order-only', view === 'order');   // Тушаал: the original scan alone + close
       const card = { order: 0, annex1: 1, annex2: 2 }[view];
       if (card != null) srcRefs.cards.children[card].click();
       if (view === 'annex2') {
