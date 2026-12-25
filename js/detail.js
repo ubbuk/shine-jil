@@ -426,29 +426,173 @@
       starts.forEach((s, i) => { inflight++; later(i * 0.5, () => { inflight--; arrive(s); }); });
     }
 
-    // ---------- 3D cards (shared renderer, Mode D) ----------
-    // Process, predefined-process and terminator boxes become the approved oblique cuboids;
-    // other shapes stay as drawn. Depth per card comes from the shared layout, clear of other
-    // shapes, edge labels, header rows and connectors that do not attach to the card.
-    let cards3d = null;
-    if (PV.cards3d && PV.cards3d.active) {
-      const elig = nodes.filter(n => n.shape && (n.type === 'proc' || n.type === 'pre' || n.type === 'term'));
-      const segments = edges.filter(e => !e.ghost).flatMap(e => e.pts.slice(1).map((b, i) => ({ a: e.pts[i], b, from: e.from, to: e.to, edgeG: e.g })));
-      const box = n => ({ x: n.b.x, y: n.b.y, w: n.b.w, h: n.b.h });
-      const obstacles = nodes.filter(n => !elig.includes(n)).map(box)
-        .concat(edges.filter(e => e.label).map(e => { const bb = e.label.getBBox(); return { x: bb.x - 2, y: bb.y - 2, w: bb.width + 4, h: bb.height + 4 }; }))
-        .concat([{ x: 0, y: 0, w: W, h: 322 }], P.vlanes || P.kind === 'table' ? [{ x: 68, y: 330, w: 2024, h: 58 }] : []);
-      const ks = PV.cards3d.layout(elig.map(n => Object.assign({ id: n.id }, box(n))), { diagramW: W, obstacles, segments });
-      const cards = elig.filter(n => ks[n.id] > 0).map(n => Object.assign(box(n), { id: n.id, r: n.type === 'term' ? Math.min(n.b.h / 2, 24) : 3, k: ks[n.id], inner: n.inner, g: n.g }));
-      const bg = Array.from(svg.querySelectorAll('.dv-sheet, .dv-header__band, .dv-lanes__frame, .dv-lanes__col, .dv-lane__band')).map(el => ({
-        el, x: +el.getAttribute('x'), y: +el.getAttribute('y'), w: +el.getAttribute('width'), h: +el.getAttribute('height'), r: +(el.getAttribute('rx') || 0),
-        lane: el.classList.contains('dv-lane__band') ? el.closest('.dv-lane') : null }));
-      cards3d = PV.cards3d.attachDetail(host, svg, { cards, bg, segments, gridAlpha: 0.5 });
-      if (cards3d) cards3d.depths = ks;
+    // ---------- Mode D: the shared cinematic engine (js/gl.js) drives this diagram ----------
+    // The diagram offers the same interface as the unified map — a scene description (fxContext)
+    // and walkthrough events (activate / travel / dwell / clear / playing / speed) — so the very
+    // same WebGL engine renders its 3D cards, particles, shockwaves, ripples, scans, caustics and
+    // completion. The walkthrough is derived from this page's own nodes and connectors.
+    const cine = !!opts.cine;
+    const isCard = n => !!n.shape && (n.type === 'proc' || n.type === 'pre' || n.type === 'term');
+    const listeners = {};
+    const emit = (ev, ...args) => (listeners[ev] || []).slice().forEach(fn => fn(...args));
+    // walkthrough clock: playback speed and pause apply to it, the entrance and the effects alike
+    const clock = { playing: true, speed: 1, pace: 1, travelPace: 1, items: new Set(), raf: 0, last: 0 };
+    function clockTick(now) {
+      const dt = clock.last ? Math.min(0.1, (now - clock.last) / 1000) : 0;
+      clock.last = now;
+      const adt = clock.playing ? dt * clock.speed : 0;
+      clock.items.forEach(fn => fn(dt, adt));
+      clock.raf = requestAnimationFrame(clockTick);
+    }
+    function wait(sec, tok, update) {
+      return new Promise(resolve => {
+        let t = 0;
+        const fn = (dt, adt) => {
+          if (!state.alive || (tok && tok.cancelled)) { clock.items.delete(fn); resolve(false); return; }
+          t += adt;
+          const p = sec > 0 ? Math.min(1, t / sec) : 1;
+          if (update) update(p);
+          if (p >= 1) { clock.items.delete(fn); resolve(true); }
+        };
+        clock.items.add(fn);
+      });
+    }
+    const easeInOut = t => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+    const edgeKey = e => '~' + e.idx;   // node ids can look like 'e', so connectors get their own namespace
+    const flowEdges = edges.filter(e => (P.kind === 'table' || !e.ghost) && nodeById[e.from] && nodeById[e.to]);
+    const edgeByKey = Object.fromEntries(flowEdges.map(e => [edgeKey(e), e]));
+    if (cine) nodes.forEach(n => { if (isCard(n)) n.g.classList.add('dn--gl'); });
+
+    // Walkthrough scenarios from the real graph: from each start follow untravelled connectors
+    // (first branch first); every remaining branch then becomes its own scenario starting where
+    // it leaves the flow, until every connector has been travelled once.
+    function buildScenarios() {
+      const outs = {};
+      flowEdges.forEach(e => (outs[e.from] = outs[e.from] || []).push(e));
+      const used = new Set(), list = [];
+      const walk = from => {
+        const path = [from], seen = new Set([from]);
+        let at = from;
+        for (;;) {
+          const e = (outs[at] || []).find(x => !used.has(x.idx));
+          if (!e) break;
+          used.add(e.idx);
+          path.push(edgeKey(e), e.to);
+          if (seen.has(e.to)) break;   // a return path closes the loop
+          seen.add(e.to);
+          at = e.to;
+        }
+        return path;
+      };
+      starts.forEach(s => { if (nodeById[s]) { const p = walk(s); if (p.length > 1) list.push(p); } });
+      for (let guard = 0; guard < 400; guard++) {
+        const e = flowEdges.find(x => !used.has(x.idx));
+        if (!e) break;
+        const p = walk(e.from);
+        if (p.length > 1) list.push(p); else used.add(e.idx);
+      }
+      return list;
+    }
+    const scenarios = cine ? buildScenarios() : [];
+
+    let tourTok = null, activeId = null;
+    const visible = id => { const n = nodeById[id]; return !n || (parseFloat(getComputedStyle(n.inner).opacity) || 0) > 0.98; };
+    async function untilVisible(id, tok) {   // a card is on screen before energy reaches it
+      while (state.alive && !(tok && tok.cancelled) && !visible(id)) await wait(0.05, tok);
+    }
+    function clearVisited() {
+      nodes.forEach(n => { n.g.classList.remove('is-lit', 'is-done'); if (n.glow) track(gsap.to(n.glow, { opacity: 0, duration: 1.0, ease: 'sine.inOut' })); });
+      lanes.forEach(l => l.g.classList.remove('is-active'));
+      activeId = null;
+      emit('clear');
+    }
+    function setActive(id) {
+      const prev = activeId && nodeById[activeId];
+      if (prev && activeId !== id) {
+        prev.g.classList.remove('is-lit'); prev.g.classList.add('is-done');
+        if (prev.glow) track(gsap.to(prev.glow, { opacity: 0, duration: 1.0, ease: 'sine.inOut' }));
+      }
+      const n = nodeById[id];
+      activeId = id;
+      n.g.classList.remove('is-done'); n.g.classList.add('is-lit');
+      if (n.glow) track(gsap.to(n.glow, { opacity: 0.32, duration: 0.8, ease: 'sine.inOut' }));
+      if (n.type !== 'txt') lightLane(n);
+      emit('activate', id);
+    }
+    async function travel(e, tok) {
+      const id = edgeKey(e);
+      e.g.classList.add('is-hot');
+      if (e.label) e.label.classList.add('is-hot');
+      emit('travel', id, 0, 'start');
+      const dur = Math.min(2.6, Math.max(1.1, e.len / 150)) * clock.travelPace;
+      const ok = await wait(dur, tok, p => emit('travel', id, easeInOut(p), 'progress'));
+      emit('travel', id, 1, 'end');
+      wait(0.9).then(() => { e.g.classList.remove('is-hot'); if (e.label) e.label.classList.remove('is-hot'); });
+      return ok;
+    }
+    async function runTour() {
+      if (!scenarios.length) return;
+      if (tourTok) tourTok.cancelled = true;
+      const tok = (tourTok = { cancelled: false });
+      for (let si = 0; !tok.cancelled && state.alive; si++) {
+        const path = scenarios[si % scenarios.length];
+        clearVisited();
+        for (let i = 0; i < path.length; i++) {
+          if (tok.cancelled || !state.alive) return;
+          const item = path[i], e = edgeByKey[item];
+          if (e) {
+            await untilVisible(e.to, tok);
+            if (tok.cancelled) return;
+            await travel(e, tok);
+          } else {
+            await untilVisible(item, tok);
+            if (tok.cancelled) return;
+            setActive(item);
+            // the end of a scenario is its completion: the engine sweeps the travelled path
+            const hold = { extra: 0, complete: i === path.length - 1 && path.length > 1 };
+            const dwell = (isCard(nodeById[item]) ? 2.2 : 1.6) * clock.pace;
+            emit('dwell', item, dwell, path[i + 1] || null, hold);
+            await wait(dwell + Math.max(0, hold.extra), tok);
+          }
+        }
+        await wait(1.2, tok);
+        await wait(0.4, tok);
+      }
+    }
+
+    // scene description for the engine (read once when it attaches, before it hides the SVG fills)
+    const parseRGBA = str => { const m = String(str).match(/rgba?\(([^)]+)\)/); if (!m) return [0, 0, 0, 0]; const v = m[1].split(',').map(Number); return [v[0] / 255, v[1] / 255, v[2] / 255, v.length > 3 ? v[3] : 1]; };
+    function fxContext() {
+      const fxNodes = {}, fxEdges = {};
+      nodes.forEach(n => {
+        if (n.type === 'txt') return;
+        fxNodes[n.id] = { x: n.b.x, y: n.b.y, w: n.b.w, h: n.b.h, r: n.type === 'term' ? Math.min(n.b.h / 2, 24) : n.type === 'note' ? 8 : 3,
+          kind: isCard(n) ? 'step' : 'ext', lane: n.lane ? 'L' + lanes.indexOf(n.lane) : null, data: { title: n.text }, inner: n.inner };
+      });
+      flowEdges.forEach(e => { const smp = PV.util.samplePath(e.base, 3); fxEdges[edgeKey(e)] = { at: smp.at, len: smp.len, from: e.from, to: e.to, kind: 'flow', base: e.base }; });
+      const rectOf = el => ({ x: +el.getAttribute('x'), y: +el.getAttribute('y'), w: +el.getAttribute('width'), h: +el.getAttribute('height'), r: +(el.getAttribute('rx') || 0) });
+      const rects = Array.from(svg.querySelectorAll('.dv-header__band, .dv-lanes__frame, .dv-lanes__col'))
+        .map(el => { const cs = getComputedStyle(el); const c = parseRGBA(cs.fill); c[3] *= parseFloat(cs.opacity) || 1; return Object.assign(rectOf(el), { rgba: c, el }); });
+      return {
+        svg, container: host, sheet, width: W, height: H, reduced: () => motion.reduced,
+        nodes: fxNodes, edges: fxEdges,
+        lanes: lanes.map((l, i) => Object.assign(rectOf(l.band), { id: 'L' + i, label: l.label, r: 0 })),
+        labels: edges.filter(e => e.label).map(e => { const bb = e.label.getBBox(); return { x: bb.x - 2, y: bb.y - 2, w: bb.width + 4, h: bb.height + 4 }; }),
+        obstacles: [{ x: 0, y: 0, w: W, h: 322 }].concat(P.vlanes || P.kind === 'table' ? [{ x: 68, y: 330, w: 2024, h: 58 }] : []),
+        look: {
+          bg: { rx: 1300, ry: 900, cx: 0.5, cy: 0.45, c0: [246, 248, 250], c1: [232, 235, 239], c2: [217, 222, 227], stop: 0.6 },
+          grid: { pitch: 46, width: 0.4, alpha: 0.5, color: [211, 217, 222] },
+          sheet: { x: 22, y: 60, w: W - 150, h: H - 80, r: 22, fill: 0.62, stroke: 0.95, strokeW: 1.5 },
+          rects, laneTint: 0.05
+        },
+        activeNode: () => activeId,
+        activeLane: () => { const l = lanes.find(x => x.g.classList.contains('is-active')); return l ? 'L' + lanes.indexOf(l) : null; }
+      };
     }
 
     // ---------- lifecycle ----------
     function intro() {
+      if (cine) { clock.last = 0; clock.raf = requestAnimationFrame(clockTick); tl.timeScale(clock.speed); runTour(); }
       if (motion.reduced) {
         tl.progress(1);
         state.introDone = true;
@@ -459,8 +603,7 @@
         tl.eventCallback('onComplete', () => {
           anims.delete(tl);
           state.introDone = true;
-          startAmbient();
-          later(0.4, cycle);
+          if (!cine) { startAmbient(); later(0.4, cycle); }   // Mode D: the walkthrough already runs alongside the entrance
           resolve();
         });
         tl.play(0);
@@ -470,6 +613,13 @@
       state.playing = on;
       host.classList.toggle('is-paused', !on);
       anims.forEach(t => (on ? t.resume() : t.pause()));
+      clock.playing = on;
+      emit('playing', on);
+    }
+    function setSpeed(s) {
+      clock.speed = s > 0 ? s : 1;
+      tl.timeScale(clock.speed);
+      emit('speed', clock.speed);
     }
     function setCompare(on) {
       state.compare = on;
@@ -478,8 +628,8 @@
     }
     const onMotion = v => {
       host.classList.toggle('is-reduced', v);
-      if (v) { anims.forEach(t => { if (t !== tl) t.kill(); }); anims.clear(); L.particles.innerHTML = ''; tl.progress(1); nodes.forEach(n => n.g.classList.remove('is-lit')); }
-      else if (state.introDone) { startAmbient(); later(0.3, cycle); }
+      if (v) { anims.forEach(t => { if (t !== tl) t.kill(); }); anims.clear(); L.particles.innerHTML = ''; tl.progress(1); if (!cine) nodes.forEach(n => n.g.classList.remove('is-lit')); }
+      else if (state.introDone && !cine) { startAmbient(); later(0.3, cycle); }
     };
     motion.listeners.add(onMotion);
     host.classList.toggle('is-reduced', motion.reduced);
@@ -496,10 +646,19 @@
       isCompare: () => state.compare,
       fit: () => cam.fit(),
       zoomBy: f => cam.zoomBy(f),
-      cards3d: () => cards3d,
+      // engine interface (same as the unified map's hub)
+      fxContext,
+      on(ev, fn) { (listeners[ev] = listeners[ev] || []).push(fn); },
+      off(ev, fn) { listeners[ev] = (listeners[ev] || []).filter(f => f !== fn); },
+      setPace(p, travelP) { clock.pace = p > 0 ? p : 1; clock.travelPace = travelP > 0 ? travelP : clock.pace; },
+      setSpeed,
+      getSpeed: () => clock.speed,
+      scenarios: () => scenarios.map(s => s.slice()),
       destroy() {
         state.alive = false;
-        if (cards3d) cards3d.detach();
+        if (tourTok) tourTok.cancelled = true;
+        cancelAnimationFrame(clock.raf);
+        clock.items.clear();
         motion.listeners.delete(onMotion);
         anims.forEach(t => t.kill());
         anims.clear();

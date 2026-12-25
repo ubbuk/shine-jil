@@ -29,12 +29,11 @@
 .gl-modes { display: flex; gap: 0; }
 .pv-btn.gl-mode { width: auto; min-width: 28px; padding: 0 7px; font: 700 12px/1 var(--font); letter-spacing: .3px; }
 
-/* 3D cards on detail diagrams (shared renderer js/cards3d.js; only while Mode D is active).
-   WebGL draws the background fills, card fronts and side faces beneath the SVG; strokes, text,
-   links and states stay SVG. Without WebGL2 none of these classes are set. */
-.c3-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
-.dv--3d .dv-svg { position: relative; z-index: 1; }
-.dv--3d .dv-grid-bg { visibility: hidden; }
-.dv--3d .dv-sheet, .dv--3d .dv-header__band, .dv--3d .dv-lanes__frame,
-.dv--3d .dv-lanes__col, .dv--3d .dv-lane__band { fill: transparent !important; }
-.dv--3d .dn--3d .dn__shape { fill: transparent !important; filter: none; }
+/* Detail diagrams in Mode D: the shared engine (js/gl.js) renders the sheet, lanes, header fills,
+   card bodies and all effects beneath the SVG; strokes, text, links, documents and decisions stay SVG. */
+.dv[data-gl="d"] .dv-svg { position: relative; z-index: 1; }
+.dv[data-gl="d"] .dv-grid-bg { visibility: hidden; }
+.dv[data-gl="d"] .dv-sheet, .dv[data-gl="d"] .dv-header__band, .dv[data-gl="d"] .dv-lanes__frame,
+.dv[data-gl="d"] .dv-lanes__col, .dv[data-gl="d"] .dv-lane__band { fill: transparent !important; }
+.dv[data-gl="d"] .dn--gl .dn__shape { fill: transparent !important; filter: none; }
+.dv[data-gl="d"] .de__flow, .dv[data-gl="d"] .de__hot, .dv[data-gl="d"] .dv-particle, .dv[data-gl="d"] .dv-pulse { display: none; }

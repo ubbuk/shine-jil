@@ -48,7 +48,6 @@
       if (gl) { gl.detach(); gl = null; }
       if (m !== 'off') gl = PV.gl.attach(hub, m);
       const cur = gl ? gl.mode : 'off';
-      if (PV.cards3d) PV.cards3d.active = cur === 'd' && PV.cards3d.supported();   // detail diagrams follow Mode D's 3D cards
       Object.keys(glBtns).forEach(k => glBtns[k].classList.toggle('is-on', k === cur));
       const q = new URLSearchParams(location.search);
       q.set('gl', cur);
@@ -70,36 +69,44 @@
       setGlMode(glModes.includes(want) ? want : 'd');
     }
 
-    // Playback speed for the unified map (entrance + walkthrough + effects); ?speed=1|1.25|1.5|2.
+    // Playback speed shared by the unified map and every detail diagram (entrance + walkthrough +
+    // effects); one control in each toolbar; ?speed=1|1.25|1.5|2.
     const SPEEDS = [1, 1.25, 1.5, 2];
+    const speedControls = [];
+    let speed = 1.5;
+    const fmtSpeed = s => String(s).replace('.', ',') + '×';
     function setSpeed(s) {
-      if (!hub.setSpeed) return;
-      hub.setSpeed(s);
-      speedBtn.textContent = String(s).replace('.', ',') + '×';
-      speedMenu.querySelectorAll('button').forEach(b => b.classList.toggle('is-on', +b.dataset.speed === s));
+      speed = s;
+      if (hub.setSpeed) hub.setSpeed(s);
+      if (cur && cur.viz && cur.viz.setSpeed) cur.viz.setSpeed(s);
+      speedControls.forEach(c => {
+        c.btn.textContent = fmtSpeed(s);
+        c.menu.querySelectorAll('button').forEach(b => b.classList.toggle('is-on', +b.dataset.speed === s));
+      });
       const q = new URLSearchParams(location.search);
       q.set('speed', s);
       history.replaceState(null, '', location.pathname + '?' + q + location.hash);
     }
+    function speedControl(uiEl, afterBtn) {
+      const wrap = U.htmlEl('div', 'pv-speed', null, null);
+      const btn = U.htmlEl('button', 'pv-btn pv-speed__btn', fmtSpeed(speed), wrap);
+      btn.type = 'button';
+      btn.title = 'Тоглуулах хурд';
+      btn.setAttribute('aria-haspopup', 'true');
+      const menu = U.htmlEl('div', 'pv-speed__menu', null, wrap);
+      menu.hidden = true;
+      SPEEDS.forEach(s => {
+        const b = U.htmlEl('button', 'pv-btn', fmtSpeed(s), menu);
+        b.type = 'button'; b.dataset.speed = s;
+        b.addEventListener('click', e => { e.stopPropagation(); setSpeed(s); menu.hidden = true; });
+      });
+      btn.addEventListener('click', e => { e.stopPropagation(); menu.hidden = !menu.hidden; });
+      document.addEventListener('pointerdown', e => { if (!wrap.contains(e.target)) menu.hidden = true; });
+      uiEl.insertBefore(wrap, afterBtn ? afterBtn.nextSibling : uiEl.firstChild);
+      speedControls.push({ btn, menu });
+    }
     const hubUi = hubEl.querySelector('.pv-ui');
-    const speedWrap = U.htmlEl('div', 'pv-speed', null, null);
-    const speedBtn = U.htmlEl('button', 'pv-btn pv-speed__btn', null, speedWrap);
-    speedBtn.type = 'button';
-    speedBtn.title = 'Тоглуулах хурд';
-    speedBtn.setAttribute('aria-haspopup', 'true');
-    const speedMenu = U.htmlEl('div', 'pv-speed__menu', null, speedWrap);
-    speedMenu.hidden = true;
-    SPEEDS.forEach(s => {
-      const b = U.htmlEl('button', 'pv-btn', String(s).replace('.', ',') + '×', speedMenu);
-      b.type = 'button'; b.dataset.speed = s;
-      b.addEventListener('click', e => { e.stopPropagation(); setSpeed(s); speedMenu.hidden = true; });
-    });
-    speedBtn.addEventListener('click', e => { e.stopPropagation(); speedMenu.hidden = !speedMenu.hidden; });
-    document.addEventListener('pointerdown', e => { if (!speedWrap.contains(e.target)) speedMenu.hidden = true; });
-    const playBtn = hubUi.querySelector('.pv-btn[title^="Түр зогсоох"]');
-    hubUi.insertBefore(speedWrap, playBtn ? playBtn.nextSibling : hubUi.firstChild);
-    const wantSpeed = parseFloat(new URLSearchParams(location.search).get('speed'));
-    setSpeed(SPEEDS.includes(wantSpeed) ? wantSpeed : 1.5);
+    speedControl(hubUi, hubUi.querySelector('.pv-btn[title^="Түр зогсоох"]'));
 
     // ---------- detail chrome ----------
     const top = U.htmlEl('div', 'dv-top', null, detailEl);
@@ -126,6 +133,9 @@
     syncMotionBtn(U.motion.reduced);
 
     let cur = null;   // { groupId, pageId, viz }
+    speedControl(ui, btnPlay);
+    const wantSpeed = parseFloat(new URLSearchParams(location.search).get('speed'));
+    setSpeed(SPEEDS.includes(wantSpeed) ? wantSpeed : 1.5);
     let busy = false;
     const dur = s => (U.motion.reduced ? 0.01 : s);
 
@@ -165,12 +175,21 @@
       if (curChip) curChip.scrollIntoView({ block: 'nearest', inline: 'center' });
     }
 
+    // A detail diagram's cinematic engine lives exactly as long as the diagram itself.
+    function destroyViz(viz) {
+      if (viz.gl) { viz.gl.detach(); viz.gl = null; }
+      viz.destroy();
+    }
     function mountPage(pageId) {
-      if (cur && cur.viz) cur.viz.destroy();
+      if (cur && cur.viz) destroyViz(cur.viz);
       caption.classList.remove('is-visible');
+      const cine = !!(gl && gl.mode === 'd');   // Mode D: the shared engine drives every detail diagram
       const viz = PV.createDetail(stage, PAGES[pageId], {
-        onLink: pid => switchPage(pid)
+        onLink: pid => switchPage(pid),
+        cine
       });
+      viz.setSpeed(speed);
+      viz.gl = cine ? PV.gl.attach(viz, 'd') : null;
       btnScan.classList.remove('is-on');
       U.setIcon(btnPlay, 'pause');
       return viz;
@@ -226,7 +245,7 @@
         .to(stage, { scale: 0.96, duration: dur(0.85), ease: 'power3.inOut' }, 0)
         .to(hubEl, { opacity: 1, filter: 'blur(0px)', scale: 1, duration: dur(0.85), ease: 'power2.inOut' }, 0);
       await tl;
-      cur.viz.destroy();
+      destroyViz(cur.viz);
       cur = null;
       detailEl.hidden = true;
       gsap.set([detailEl, stage, hubEl], { clearProps: 'all' });

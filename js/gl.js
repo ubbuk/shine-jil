@@ -26,8 +26,8 @@
 (function (PV) {
   'use strict';
   const THREE = window.THREE;
-  const MAXN = 24, MAXL = 6, MAXS = 48, MAXE = 12;
-  const DPU = 1.5;            // heightfield texels per SVG unit
+  const MAXN = 128, MAXL = 16, MAXS = 1024, MAXE = 128, MAXB = 8;   // nodes / lanes / segments / edges live in textures
+  const DPU_MAX = 1.5;        // heightfield texels per SVG unit (reduced for larger diagrams)
   const HW = 12;              // energy ribbon half width (units)
   const clamp01 = t => Math.max(0, Math.min(1, t));
 
@@ -90,16 +90,17 @@
     #define MAXS ${MAXS}
     #define MAXE ${MAXE}
     #define PI 3.14159265
-    uniform vec4 uNode[MAXN];   // x y w h
-    uniform vec4 uNodeB[MAXN];  // radius, -, reveal, isStep
+    uniform highp sampler2D tNode;   // per node: row 0 x y w h · row 1 radius, 3D depth, reveal, kind (1 card, 0 info, 2 SVG-drawn shape) · row 2 effects
     uniform int uNodeCount;
+    #define NR(i) texelFetch(tNode, ivec2(i, 0), 0)
+    #define NB(i) texelFetch(tNode, ivec2(i, 1), 0)
+    #define NF(i) texelFetch(tNode, ivec2(i, 2), 0)
     uniform vec4 uLane[MAXL];
     uniform int uLaneCount;
-    uniform vec4 uSeg[MAXS];    // connector polyline segments a.xy b.xy
-    uniform vec4 uSegB[MAXS];   // edge index, arc start, segment length, -
+    uniform highp sampler2D tSeg;    // connector segments: row 0 a.xy b.xy · row 1 edge index, arc start, length
     uniform int uSegCount;
     uniform vec4 uSheet;
-    uniform float uSheetA;
+    uniform float uSheetA, uSheetR;
 
     float sdRR(vec2 p, vec4 r, float rad) {
       vec2 h = r.zw * 0.5;
@@ -115,10 +116,11 @@
       float best = 1e5; q = p; ei = -1.0; u = 0.0;
       for (int i = 0; i < MAXS; i++) {
         if (i >= uSegCount) break;
-        vec2 a = uSeg[i].xy, b = uSeg[i].zw, pa = p - a, ba = b - a;
+        vec4 S0 = texelFetch(tSeg, ivec2(i, 0), 0), S1 = texelFetch(tSeg, ivec2(i, 1), 0);
+        vec2 a = S0.xy, b = S0.zw, pa = p - a, ba = b - a;
         float t = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-4), 0.0, 1.0);
         float d = length(pa - ba * t);
-        if (d < best) { best = d; q = a + ba * t; ei = uSegB[i].x; u = uSegB[i].y + t * uSegB[i].z; }
+        if (d < best) { best = d; q = a + ba * t; ei = S1.x; u = S1.y + t * S1.z; }
       }
       return best;
     }
@@ -148,7 +150,7 @@
     uniform vec4 uDom;
     varying vec2 vUv;
     float heightAt(vec2 p) {
-      float sd = sdRR(p, uSheet, 14.0);
+      float sd = sdRR(p, uSheet, uSheetR);
       float base = 0.0, laneUp = 0.0, carve = 0.0;
       vec2 q; float ei, u;
       float de = edgeField(p, q, ei, u);
@@ -159,11 +161,13 @@
       base += laneUp * inS;
       carve = 2.6 * sqrt(max(0.0, 1.0 - pow(de / 4.6, 2.0))) * inS;
       for (int i = 0; i < MAXN; i++) { if (i >= uNodeCount) break;
-        carve = max(carve, 0.7 * (1.0 - smoothstep(2.0, 12.0, sdRR(p, uNode[i], uNodeB[i].x))) * uNodeB[i].z * inS); }
+        if (NB(i).w > 1.5) continue;
+        carve = max(carve, 0.7 * (1.0 - smoothstep(2.0, 12.0, sdRR(p, NR(i), NB(i).x))) * NB(i).z * inS); }
       float h = base - carve;
       for (int i = 0; i < MAXN; i++) { if (i >= uNodeCount) break;
-        float s = sdRR(p, uNode[i], uNodeB[i].x);
-        h = mix(h, base + (uNodeB[i].w > 0.5 ? 5.0 : 4.0) * uNodeB[i].z, 1.0 - smoothstep(-1.0, 0.0, s)); }
+        if (NB(i).w > 1.5) continue;
+        float s = sdRR(p, NR(i), NB(i).x);
+        h = mix(h, base + (NB(i).w > 0.5 ? 5.0 : 4.0) * NB(i).z, 1.0 - smoothstep(-1.0, 0.0, s)); }
       return h;
     #elif MODE == 2
       float e = clamp(-sd / 8.0, 0.0, 1.0);
@@ -175,8 +179,8 @@
       const float tr = 4.2;
       if (de < tr) h = max(h, base + tr + sqrt(tr * tr - de * de));
       for (int i = 0; i < MAXN; i++) { if (i >= uNodeCount) break;
-        float s = sdRR(p, uNode[i], uNodeB[i].x);
-        h = mix(h, base + 9.0 * uNodeB[i].z, 1.0 - smoothstep(-1.0, 0.0, s)); }
+        float s = sdRR(p, NR(i), NB(i).x);
+        h = mix(h, base + 9.0 * NB(i).z, 1.0 - smoothstep(-1.0, 0.0, s)); }
       return h;
     #elif MODE == 4
       // clean satin slab with shallow energy grooves: the motion carries this mode
@@ -186,8 +190,9 @@
       base += laneUp * inS;
       float h = base - 0.9 * sqrt(max(0.0, 1.0 - pow(de / 3.5, 2.0))) * inS;
       for (int i = 0; i < MAXN; i++) { if (i >= uNodeCount) break;
-        float s = sdRR(p, uNode[i], uNodeB[i].x);
-        h = mix(h, base + (uNodeB[i].w > 0.5 ? 5.0 : 4.0) * uNodeB[i].z, 1.0 - smoothstep(-1.0, 0.0, s)); }
+        if (NB(i).w > 1.5) continue;
+        float s = sdRR(p, NR(i), NB(i).x);
+        h = mix(h, base + (NB(i).w > 0.5 ? 5.0 : 4.0) * NB(i).z, 1.0 - smoothstep(-1.0, 0.0, s)); }
       return h;
     #else
       float inS = 1.0 - smoothstep(-2.0, 0.5, sd);
@@ -196,12 +201,23 @@
       base += laneUp * inS;
       float h = base - 1.0 * sqrt(max(0.0, 1.0 - pow(de / 3.0, 2.0))) * inS;
       for (int i = 0; i < MAXN; i++) { if (i >= uNodeCount) break;
-        float s = sdRR(p, uNode[i], uNodeB[i].x);
-        h = mix(h, base + (uNodeB[i].w > 0.5 ? 18.0 : 14.0) * uNodeB[i].z, 1.0 - smoothstep(-1.0, 0.0, s)); }
+        float s = sdRR(p, NR(i), NB(i).x);
+        h = mix(h, base + (NB(i).w > 0.5 ? 18.0 : 14.0) * NB(i).z, 1.0 - smoothstep(-1.0, 0.0, s)); }
       return h;
     #endif
     }
     void main() { gl_FragColor = vec4(heightAt(uDom.xy + vUv * uDom.zw), 0.0, 0.0, 1.0); }`;
+
+  // ---------- bake 0: nearest connector field (distance, edge index, arc length) ----------
+  const FIELD_FS = `
+    ${COMMON}
+    uniform vec4 uDomF;
+    varying vec2 vUv;
+    void main() {
+      vec2 q; float ei, u;
+      float d = edgeField(uDomF.xy + vUv * uDomF.zw, q, ei, u);
+      gl_FragColor = vec4(min(d, 4000.0), ei, u, 1.0);
+    }`;
 
   // ---------- bake 2: ray-marched soft shadows + ambient occlusion ----------
   const AO_FS = `
@@ -241,46 +257,72 @@
     uniform vec4 uArea[2];      // lit card rects
     uniform vec4 uAreaB[2];     // radius, light z, intensity, card top
     uniform vec4 uPoint;        // travelling light
-    uniform vec4 uEdgeAct[MAXE];// activity, head, flare, length
+    uniform highp sampler2D tEdge;   // per connector: activity, head, flare, length
+    uniform sampler2D tField;        // baked nearest connector: distance, edge index, arc length
+    uniform vec4 uDomF;
     uniform vec4 uActRect;      // most recent activation
     uniform vec2 uActB;         // radius, seconds since (-1 = none)
     uniform float uActDur;
     uniform vec3 uCyan, uTint;
-    uniform vec4 uNodeFx[MAXN]; // D: sustained light, scan progress (-1 none), -, -
     uniform vec4 uBuild;        // D: exit point xy, build level, source card index
     uniform float uShockT;      // D: seconds since the shockwave started (-1 none)
     uniform float uLaneOn[MAXL];// D: active-lane tint (drawn here instead of the SVG band, so it stays off the cards)
+    uniform float uLaneTint;
+    // scene look (unified map / detail diagrams): page gradient, grid, sheet, extra background fills
+    uniform vec4 uBgG;                   // gradient radii (css px), centre (fraction of the view)
+    uniform vec3 uBgC0, uBgC1, uBgC2;
+    uniform float uBgStop;
+    uniform vec4 uGrid;                  // pitch, visible line width, alpha
+    uniform vec3 uGridC;
+    uniform vec3 uSheetL;                // fill alpha, stroke alpha, stroke half width
+    #define MAXB ${MAXB}
+    uniform vec4 uBgRect[MAXB], uBgCol[MAXB];
+    uniform float uBgRad[MAXB];
+    uniform int uBgCount;
     #define MAXR 10
     uniform vec4 uRipRect[MAXR];// D: ripple sources (card rects) ...
     uniform vec4 uRipB[MAXR];   //    radius, age (s), amplitude, spatial scale
     uniform int uRipCount;
     uniform vec2 uFlow;         // D: direction of the energy currently travelling
     varying vec2 vP;
+    #define vVP vP
 
     float hT(vec2 p) { vec2 uv = (p - uDom.xy) / uDom.zw; if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 0.0; return texture2D(tH, uv).r; }
     vec2 aoT(vec2 p) { vec2 uv = (p - uDom.xy) / uDom.zw; if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return vec2(1.0); return texture2D(tAO, uv).rg; }
-    vec3 bgAt(vec2 css) {   // the .pv CSS radial gradient
-      float t = length((css - vec2(0.5, 0.42) * uCss) / vec2(1100.0, 760.0));
-      vec3 c0 = vec3(245.0, 247.0, 249.0) / 255.0, c1 = vec3(229.0, 233.0, 237.0) / 255.0, c2 = vec3(214.0, 219.0, 225.0) / 255.0;
-      return t < 0.58 ? mix(c0, c1, t / 0.58) : mix(c1, c2, clamp((t - 0.58) / 0.42, 0.0, 1.0));
+    vec3 bgAt(vec2 css) {   // the page's CSS radial gradient behind the diagram
+      float t = length((css - uBgG.zw * uCss) / uBgG.xy);
+      return t < uBgStop ? mix(uBgC0, uBgC1, t / uBgStop) : mix(uBgC1, uBgC2, clamp((t - uBgStop) / (1.0 - uBgStop), 0.0, 1.0));
     }
-    float lineCov(float x, float px) {
-      float f = mod(x, 40.0), a = f - px * 0.5, b = f + px * 0.5;
-      return clamp((max(0.0, min(b, 0.3) - max(a, 0.0)) + max(0.0, min(b, 40.3) - max(a, 40.0))) / px, 0.0, 1.0);
+    float lineCov(float x, float px) {   // box-filtered grid line covering [0, w] of every tile
+      float P = uGrid.x, w = uGrid.y;
+      float f = mod(x, P), a = f - px * 0.5, b = f + px * 0.5;
+      return clamp((max(0.0, min(b, w) - max(a, 0.0)) + max(0.0, min(b, P + w) - max(a, P))) / px, 0.0, 1.0);
     }
     vec3 gridOver(vec3 c, vec2 p) {
-      float ga = 0.55 * (1.0 - (1.0 - lineCov(p.x, uPx)) * (1.0 - lineCov(p.y, uPx)));
-      return mix(c, vec3(205.0, 212.0, 218.0) / 255.0, ga);
+      float ga = uGrid.z * (1.0 - (1.0 - lineCov(p.x, uPx)) * (1.0 - lineCov(p.y, uPx)));
+      return mix(c, uGridC, ga);
     }
     vec3 sheetOver(vec3 c, float sd) {
-      c = mix(c, vec3(1.0), clamp(0.5 - sd / uPx, 0.0, 1.0) * 0.58 * uSheetA);
-      return mix(c, vec3(1.0), clamp(0.5 + (0.6 - abs(sd)) / uPx, 0.0, 1.0) * min(1.0, 1.2 / uPx) * 0.95 * uSheetA);
+      c = mix(c, vec3(1.0), clamp(0.5 - sd / uPx, 0.0, 1.0) * uSheetL.x * uSheetA);
+      c = mix(c, vec3(1.0), clamp(0.5 + (uSheetL.z - abs(sd)) / uPx, 0.0, 1.0) * min(1.0, uSheetL.z * 2.0 / uPx) * uSheetL.y * uSheetA);
+      for (int i = 0; i < MAXB; i++) {   // further background fills (header band, lane frames …), in document order
+        if (i >= uBgCount) break;
+        c = mix(c, uBgCol[i].rgb, uBgCol[i].a * clamp(0.5 - sdRR(vVP, uBgRect[i], uBgRad[i]) / uPx, 0.0, 1.0));
+      }
+      return c;
+    }
+    // baked nearest connector (distance, edge index, arc length)
+    float fieldAt(vec2 p, out float ei, out float u) {
+      vec2 uv = (p - uDomF.xy) / uDomF.zw;
+      if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) { ei = -1.0; u = 0.0; return 1e5; }
+      vec4 F = texture2D(tField, uv);
+      ei = floor(F.y + 0.5); u = F.z;
+      return F.x;
     }
     float energyAt(float ei, float u) {
       float e = 0.0;
-      for (int k = 0; k < MAXE; k++) {
-        if (float(k) != ei) continue;
-        vec4 A = uEdgeAct[k];
+      if (ei >= 0.0) {
+        vec4 A = texelFetch(tEdge, ivec2(int(ei), 0), 0);
         float behind = A.y - u;
         e = A.x * (smoothstep(-2.0, 1.0, behind) * (0.3 + 0.7 * exp(-max(behind, 0.0) / 80.0)) + 1.5 * exp(-pow((u - A.y) / 8.0, 2.0)))
           + A.z * 1.5 * exp(-pow((u - A.w) / 10.0, 2.0));
@@ -388,20 +430,21 @@
       vec2 p = vP;
       vec2 css = vec2(gl_FragCoord.x / uDpr, uCss.y - gl_FragCoord.y / uDpr);
       vec3 bg = bgAt(css);
-      float sd = sdRR(p, uSheet, 14.0);
+      float sd = sdRR(p, uSheet, uSheetR);
       vec3 orig = sheetOver(gridOver(bg, p), sd);
     #if MODE == 4
       for (int i = 0; i < MAXL; i++) { if (i >= uLaneCount) break;
-        orig = mix(orig, uCyan, 0.055 * uLaneOn[i] * clamp(0.5 - sdRR(p, uLane[i], 10.0) / uPx, 0.0, 1.0)); }
+        orig = mix(orig, uCyan, uLaneTint * uLaneOn[i] * clamp(0.5 - sdRR(p, uLane[i], 10.0) / uPx, 0.0, 1.0)); }
     #endif
 
       float cm = 0.0, cs = 1e5, ci = -1.0, nearS = 1e5;
       vec4 cR = vec4(0.0), cB = vec4(0.0), cFx = vec4(0.0, -1.0, 0.0, 0.0);
       for (int i = 0; i < MAXN; i++) { if (i >= uNodeCount) break;
-        float s = sdRR(p, uNode[i], uNodeB[i].x);
-        float c = (1.0 - smoothstep(-0.5 * uPx, 0.5 * uPx, s)) * uNodeB[i].z;
-        if (uNodeB[i].z > 0.5) nearS = min(nearS, max(s, 0.0));
-        if (c > cm) { cm = c; cs = s; ci = float(i); cR = uNode[i]; cB = uNodeB[i]; cFx = uNodeFx[i]; }
+        if (NB(i).w > 1.5) continue;   // documents, decisions … stay SVG-drawn
+        float s = sdRR(p, NR(i), NB(i).x);
+        float c = (1.0 - smoothstep(-0.5 * uPx, 0.5 * uPx, s)) * NB(i).z;
+        if (NB(i).z > 0.5) nearS = min(nearS, max(s, 0.0));
+        if (c > cm) { cm = c; cs = s; ci = float(i); cR = NR(i); cB = NB(i); cFx = NF(i); }
       }
     #if MODE == 4
       vec3 cardC = cm > 0.0 ? cardFx(cardFill(cR, cB, orig, p), p, cR, cFx, -cs, ci) : orig;
@@ -418,8 +461,11 @@
       float inS = clamp(0.5 - sd / uPx, 0.0, 1.0) * uSheetA;
       vec3 V = vec3(0.0, 0.0, 1.0), L = uKeyL, Hk = normalize(L + V);
       vec2 q; float ei, u;
-      float de = edgeField(p, q, ei, u);
+      float de = fieldAt(p, ei, u);
       float eI = energyAt(ei, u);
+      // nearest connector point (mode A lights the channel walls toward it)
+      { float e0, u0; vec2 gq = vec2(fieldAt(p + vec2(1.0, 0.0), e0, u0) - fieldAt(p - vec2(1.0, 0.0), e0, u0), fieldAt(p + vec2(0.0, 1.0), e0, u0) - fieldAt(p - vec2(0.0, 1.0), e0, u0));
+        q = MODE == 1 ? p - normalize(gq + 1e-5) * de : p; }
       float at = uActB.y >= 0.0 ? uActB.y / uActDur : 2.0;
       float sAct = sdRR(p, uActRect, uActB.x);
 
@@ -467,7 +513,7 @@
       float dsh = 0.0;
       vec2 offDeep = -L.xy / L.z * 17.0;
       for (int i = 0; i < MAXN; i++) { if (i >= uNodeCount) break;
-        dsh = max(dsh, (1.0 - smoothstep(-16.0, 16.0, sdRR(pg - offDeep, uNode[i], uNodeB[i].x))) * uNodeB[i].z); }
+        dsh = max(dsh, (1.0 - smoothstep(-16.0, 16.0, sdRR(pg - offDeep, NR(i), NB(i).x))) * NB(i).z); }
       float caus = caustic(pg / 260.0, uTime * 0.25) * 0.06;
       for (int j = 0; j < 2; j++) {
         vec4 A = uArea[j], AB = uAreaB[j];
@@ -573,14 +619,14 @@
       // 3D cards: side faces (top / right) and their contact shadow on the sheet
       for (int i = 0; i < MAXN; i++) {
         if (i >= uNodeCount) break;
-        if (uNodeB[i].y < 0.5 || uNodeB[i].z < 0.01) continue;
-        vec4 Fx = uNodeFx[i];
+        if (NB(i).y < 0.5 || NB(i).z < 0.01) continue;
+        vec4 Fx = NF(i);
         float E = max(Fx.x * 0.75, Fx.z);
         if (uBuild.z > 0.001 && abs(float(i) - uBuild.w) < 0.5) E = max(E, uBuild.z);
         float dEnd;
-        vec4 fc = c3Faces(p, uNode[i], uNodeB[i].x, uNodeB[i].y, E, Fx.y, eI, de, dEnd);
-        col *= 1.0 - 0.12 * exp(-max(dEnd, 0.0) / 2.5) * step(0.0, dEnd) * uNodeB[i].z;
-        col = mix(col, fc.rgb, fc.a * uNodeB[i].z);
+        vec4 fc = c3Faces(p, NR(i), NB(i).x, NB(i).y, E, Fx.y, eI, de, dEnd);
+        col *= 1.0 - 0.12 * exp(-max(dEnd, 0.0) / 2.5) * step(0.0, dEnd) * NB(i).z;
+        col = mix(col, fc.rgb, fc.a * NB(i).z);
       }
       col = mix(col, cardC, cm);
     #else
@@ -704,12 +750,13 @@
   // activation burst around the card (energy pass, blooms)
   const ACT_FS = `
     uniform vec4 uRect;
+    uniform float uFx;           // effect scale (diagram units per unified-map unit)
     uniform float uRad, uT, uDur, uI, uTime;
     uniform vec3 uCyan;
     varying vec2 vP;
     float sdRR(vec2 p, vec4 r, float rad) { vec2 h = r.zw * 0.5; vec2 q = abs(p - r.xy - h) - h + rad; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad; }
     void main() {
-      float s = sdRR(vP, uRect, uRad);
+      float s = sdRR(vP, uRect, uRad) / uFx;
       float t = clamp(uT / uDur, 0.0, 1.0);
       vec2 c = uRect.xy + uRect.zw * 0.5;
       float an = (atan(vP.y - c.y, vP.x - c.x) + 3.14159) / 6.28318;
@@ -761,19 +808,21 @@
     uniform sampler2D tS, tE, tB1, tB2, tB3;
     uniform float uBloom, uPx, uEnergy;
     uniform vec4 uView;          // svg left, top, width, height
-    uniform vec4 uNode[MAXN];
-    uniform vec4 uNodeB[MAXN];
+    uniform highp sampler2D tNode;
     uniform int uNodeCount;
+    #define NR(i) texelFetch(tNode, ivec2(i, 0), 0)
+    #define NB(i) texelFetch(tNode, ivec2(i, 1), 0)
     uniform vec4 uShockRect, uShockRect2;
+    uniform float uFx;
     uniform vec3 uShock, uShock2; // radius, t (0..1), on — latest and previous activation
     uniform float uMaskE;        // 1: keep energy off the cards (cards are SVG); 0: cards are drawn in WebGL (D)
     varying vec2 vUv;
     float sdRR(vec2 p, vec4 r, float rad) { vec2 h = r.zw * 0.5; vec2 q = abs(p - r.xy - h) - h + rad; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad; }
     vec2 shockOff(vec2 p, vec4 rect, vec3 sh, float m) {   // previous activation's wave (D)
       if (sh.z < 0.5 || sh.y >= 1.0) return vec2(0.0);
-      float s = sdRR(p, rect, sh.x), R = 4.0 + 320.0 * (1.0 - pow(1.0 - sh.y, 3.0)), x = (s - R) / 16.0;
+      float s = sdRR(p, rect, sh.x) / uFx, R = 4.0 + 320.0 * (1.0 - pow(1.0 - sh.y, 3.0)), x = (s - R) / 16.0;
       vec2 g = normalize(vec2(sdRR(p + vec2(0.5, 0.0), rect, sh.x) - sdRR(p - vec2(0.5, 0.0), rect, sh.x), sdRR(p + vec2(0.0, 0.5), rect, sh.x) - sdRR(p - vec2(0.0, 0.5), rect, sh.x)) + 1e-6);
-      vec2 off = g * (-2.0 * x * exp(-x * x)) * 7.0 * pow(1.0 - sh.y, 1.5) * m;
+      vec2 off = g * (-2.0 * x * exp(-x * x)) * 7.0 * uFx * pow(1.0 - sh.y, 1.5) * m;
       return vec2(off.x, -off.y) / uView.zw;
     }
     void main() {
@@ -781,17 +830,18 @@
       float m = 1.0;
       for (int i = 0; i < MAXN; i++) {
         if (i >= uNodeCount) break;
-        m *= mix(1.0, smoothstep(-0.5 * uPx, 0.5 * uPx, sdRR(p, uNode[i], uNodeB[i].x)), uNodeB[i].z);
+        if (NB(i).w > 1.5) continue;
+        m *= mix(1.0, smoothstep(-0.5 * uPx, 0.5 * uPx, sdRR(p, NR(i), NB(i).x)), NB(i).z);
       }
       vec2 uv = vUv;
       uv -= shockOff(p, uShockRect2, uShock2, m);
       if (uShock.z > 0.5 && uShock.y < 1.0) {   // screen-space refraction of the shockwave
-        float s = sdRR(p, uShockRect, uShock.x);
+        float s = sdRR(p, uShockRect, uShock.x) / uFx;
         float R = uShockRect.w > 0.0 && uMaskE < 0.5 ? 4.0 + 320.0 * (1.0 - pow(1.0 - uShock.y, 3.0)) : 6.0 + 340.0 * (1.0 - pow(1.0 - uShock.y, 3.0));
         float x = (s - R) / 16.0;
         vec2 g = normalize(vec2(sdRR(p + vec2(0.5, 0.0), uShockRect, uShock.x) - sdRR(p - vec2(0.5, 0.0), uShockRect, uShock.x),
                                 sdRR(p + vec2(0.0, 0.5), uShockRect, uShock.x) - sdRR(p - vec2(0.0, 0.5), uShockRect, uShock.x)) + 1e-6);
-        vec2 off = g * (-2.0 * x * exp(-x * x)) * 7.0 * pow(1.0 - uShock.y, 1.5) * m;
+        vec2 off = g * (-2.0 * x * exp(-x * x)) * 7.0 * uFx * pow(1.0 - uShock.y, 1.5) * m;
         uv -= vec2(off.x, -off.y) / uView.zw;
       }
       vec4 S = texture2D(tS, uv);
@@ -810,7 +860,7 @@
     attribute float aS, aSide;   // position along the trail (0 head .. 1 tail), side
     attribute vec4 iData;        // seed, speed factor, lane, family
     uniform sampler2D tPath;     // connector samples: row = edge, 256 columns of xy
-    uniform float uRow, uLen, uTime, uHead, uTail, uI, uPx, uExt, uFlowK;
+    uniform float uRow, uLen, uTime, uHead, uTail, uI, uPx, uExt, uFlowK, uFx;
     varying float vA, vSide, vFam;
     float h11(float x) { return fract(sin(x * 127.1 + 311.7) * 43758.5453); }
     float vnoise(vec2 p) {
@@ -829,8 +879,8 @@
     void main() {
       float seed = iData.x, spd = iData.y, lane = iData.z, fam = iData.w;
       float hv = h11(seed * 91.7), hs = h11(seed * 53.3), hl = h11(seed * 17.9);
-      float speed = (fam < 0.5 ? 250.0 : fam < 1.5 ? 165.0 : 115.0) * spd * (0.75 + 0.5 * hv) * uFlowK;   // variable velocity
-      float trail = fam < 0.5 ? 24.0 : fam < 1.5 ? 40.0 : 64.0;
+      float speed = (fam < 0.5 ? 250.0 : fam < 1.5 ? 165.0 : 115.0) * spd * (0.75 + 0.5 * hv) * uFlowK * uFx;   // variable velocity
+      float trail = (fam < 0.5 ? 24.0 : fam < 1.5 ? 40.0 : 64.0) * uFx;
       float span = uLen + uExt * 2.0 + trail + 20.0;
       float uh = mod(seed * span + uTime * speed, span) - uExt - 10.0;
       float u = uh - aS * trail;
@@ -841,11 +891,12 @@
       float off = fam < 0.5 ? lane * 1.1
                 : fam < 1.5 ? 3.4 * sin(u * 0.15 + seed * 6.283 + uTime * 4.0) * lane
                 : lane * 5.5 * sin(u * 0.05 + seed * 20.0);
-      off += (vnoise(vec2(u * 0.07 + seed * 31.0, uTime * 1.6)) - 0.5) * (fam < 0.5 ? 1.6 : 2.8);       // turbulence
+      off += (vnoise(vec2(u * 0.07 / uFx + seed * 31.0, uTime * 1.6)) - 0.5) * (fam < 0.5 ? 1.6 : 2.8);       // turbulence
+      off *= uFx;
       float size = 0.65 + 0.8 * hs;                                                                   // variable size
       float life = 0.35 + 0.65 * hl, age = fract(h11(seed * 7.7) + uTime / life);                     // variable lifetime
       float lifeEnv = smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.72, 1.0, age));
-      float w = max((fam < 0.5 ? 1.25 : fam < 1.5 ? 1.0 : 0.8) * size * (1.0 - aS * 0.65), uPx * 0.9);
+      float w = max((fam < 0.5 ? 1.25 : fam < 1.5 ? 1.0 : 0.8) * size * (1.0 - aS * 0.65) * uFx, uPx * 0.9);
       vec2 pos = p + nrm * (off + aSide * w);
       vA = vis * pow(1.0 - aS, 1.5) * uI * (fam < 0.5 ? 1.1 : fam < 1.5 ? 1.35 : 1.6) * mix(0.35, 1.0, lifeEnv) * (0.7 + 0.45 * size);
       vSide = aSide; vFam = fam;
@@ -856,10 +907,11 @@
     attribute float aS, aSide;
     attribute vec4 iData;
     uniform vec2 uC, uDir;       // exit point, outgoing direction
+    uniform float uFx;
     uniform float uTime, uLvl, uPx;
     varying float vA, vSide, vFam;
     vec2 spiral(float tau, float seed, float side) {
-      float R0 = 50.0 + 62.0 * fract(seed * 3.7);
+      float R0 = (50.0 + 62.0 * fract(seed * 3.7)) * uFx;
       float base = atan(-uDir.y, -uDir.x) + (fract(seed * 5.31) - 0.5) * 2.6;   // gathers from behind the exit
       float ang = base + side * (1.0 - tau) * 2.4;
       return uC + vec2(cos(ang), sin(ang)) * R0 * pow(1.0 - tau, 1.4);
@@ -872,7 +924,7 @@
       tau = clamp(tau, 0.0, 0.999);
       vec2 p = spiral(tau, seed, side);
       vec2 t = normalize(spiral(min(tau + 0.01, 0.999), seed, side) - p + 1e-5), nrm = vec2(-t.y, t.x);
-      float w = max(1.0 * (1.0 - aS * 0.65), uPx * 0.9);
+      float w = max(1.0 * (1.0 - aS * 0.65) * uFx, uPx * 0.9);
       vec2 pos = p + nrm * aSide * w;
       vA = vis * pow(1.0 - aS, 1.4) * uLvl * smoothstep(0.0, 0.2, tau0) * (0.7 + 1.1 * tau0);
       vSide = aSide; vFam = 1.0;
@@ -891,11 +943,12 @@
   // arrival flare (kind 0) and build-up core (kind 1)
   const POINTFX_FS = `
     uniform vec2 uC;
+    uniform float uFx;
     uniform float uT, uLvl, uKind, uTime;
     uniform vec3 uCyan;
     varying vec2 vP;
     void main() {
-      vec2 d = vP - uC; float r = length(d);
+      vec2 d = (vP - uC) / uFx; float r = length(d);
       vec3 ice = vec3(0.88, 0.98, 1.0), col;
       if (uKind < 0.5) {
         float env = smoothstep(0.0, 0.12, uT) * exp(-max(uT - 0.12, 0.0) * 3.0);
@@ -973,28 +1026,54 @@
     const KEY = new THREE.Vector3(...MODE.key).normalize();
     const time = { value: 0 };
 
-    // ---------- shared schema geometry ----------
+    // ---------- scene look: page gradient, grid, sheet, extra fills (defaults = unified map) ----------
+    const LOOK = Object.assign({
+      bg: { rx: 1100, ry: 760, cx: 0.5, cy: 0.42, c0: [245, 247, 249], c1: [229, 233, 237], c2: [214, 219, 225], stop: 0.58 },
+      grid: { pitch: 40, width: 0.3, alpha: 0.55, color: [205, 212, 218] },
+      sheet: { x: 16, y: 10, w: W - 32, h: H - 20, r: 14, fill: 0.58, stroke: 0.95, strokeW: 1.2 },
+      rects: [], laneTint: 0.055
+    }, C.look || {});
+    const c3v = a => new THREE.Vector3(a[0] / 255, a[1] / 255, a[2] / 255);
+    const DPU = Math.min(DPU_MAX, 2600 / (W + 80));
+    const FX = W / 1600;   // effect scale: identical on-screen size of every effect on every diagram
+
+    // ---------- shared schema geometry (packed into data textures each frame) ----------
     const lanes = (C.lanes || []).slice(0, MAXL);
+    const NODE = v4s(MAXN), NODEB = v4s(MAXN), NODEFX = v4s(MAXN).map(v => v.set(0, -1, 0, 0));
+    const SEG = v4s(MAXS), SEGB = v4s(MAXS), EDGEACT = v4s(MAXE);
+    const dataTex = (w, h) => { const t = new THREE.DataTexture(new Float32Array(w * h * 4), w, h, THREE.RGBAFormat, THREE.FloatType); t.needsUpdate = true; return t; };
+    const tNode = dataTex(MAXN, 3), tSeg = dataTex(MAXS, 2), tEdge = dataTex(MAXE, 1);
+    function packNodes() {
+      const d = tNode.image.data;
+      for (let i = 0; i < nodeIds.length; i++) { NODE[i].toArray(d, i * 4); NODEB[i].toArray(d, (MAXN + i) * 4); NODEFX[i].toArray(d, (2 * MAXN + i) * 4); }
+      tNode.needsUpdate = true;
+    }
+    function packEdges() {
+      const d = tEdge.image.data;
+      for (let k = 0; k < Math.min(MAXE, EDGEACT.length); k++) EDGEACT[k].toArray(d, k * 4);
+      tEdge.needsUpdate = true;
+    }
     const geo = {
-      uNode: { value: v4s(MAXN) }, uNodeB: { value: v4s(MAXN) }, uNodeCount: { value: nodeIds.length },
+      tNode: { value: tNode }, uNodeCount: { value: nodeIds.length },
       uLane: { value: v4s(MAXL).map((v, i) => lanes[i] ? v.set(lanes[i].x, lanes[i].y, lanes[i].w, lanes[i].h) : v) },
       uLaneCount: { value: lanes.length },
-      uSeg: { value: v4s(MAXS) }, uSegB: { value: v4s(MAXS) }, uSegCount: { value: 0 },
-      uSheet: { value: new THREE.Vector4(16, 10, W - 32, H - 20) }, uSheetA: { value: 0 }
+      tSeg: { value: tSeg }, uSegCount: { value: 0 },
+      uSheet: { value: new THREE.Vector4(LOOK.sheet.x, LOOK.sheet.y, LOOK.sheet.w, LOOK.sheet.h) }, uSheetA: { value: 0 }, uSheetR: { value: LOOK.sheet.r }
     };
     // 3D cards (Mode D): one depth per card from the shared layout, clear of other cards, edge labels,
     // the title/header block and every connector that does not attach to the card
+    const isExt = id => nodes[id].kind === 'ext';
     const cubeK = MODE.id === 4 && PV.cards3d ? PV.cards3d.layout(
-      nodeIds.map(id => ({ id, x: nodes[id].x, y: nodes[id].y, w: nodes[id].w, h: nodes[id].h })),
-      { diagramW: W, obstacles: (C.labels || []).concat([{ x: 0, y: 0, w: W, h: 186 }]),
+      nodeIds.filter(id => !isExt(id)).map(id => ({ id, x: nodes[id].x, y: nodes[id].y, w: nodes[id].w, h: nodes[id].h })),
+      { diagramW: W, obstacles: (C.labels || []).concat(C.obstacles || [{ x: 0, y: 0, w: W, h: 186 }], nodeIds.filter(isExt).map(id => ({ x: nodes[id].x, y: nodes[id].y, w: nodes[id].w, h: nodes[id].h }))),
         segments: Object.values(edges).flatMap(e => {
           const n = Math.max(2, Math.ceil(e.len / 6)), pts = Array.from({ length: n + 1 }, (_, i) => e.at(i / n));
           return pts.slice(1).map((b, i) => ({ a: pts[i], b, from: e.from, to: e.to }));
         }) }) : {};
     nodeIds.forEach((id, i) => {
       const n = nodes[id];
-      geo.uNode.value[i].set(n.x, n.y, n.w, n.h);
-      geo.uNodeB.value[i].set(n.r, MODE.id === 4 ? cubeK[id] || 0 : 0, 0, n.kind === 'step' ? 1 : 0);   // y: 3D card depth (0 = flat)
+      NODE[i].set(n.x, n.y, n.w, n.h);
+      NODEB[i].set(n.r, MODE.id === 4 ? cubeK[id] || 0 : 0, 0, n.kind === 'ext' ? 2 : n.kind === 'step' ? 1 : 0);   // y: 3D card depth (0 = flat)
     });
     const edgeList = Object.entries(edges).slice(0, MAXE);
     // connector paths → simplified polyline segments with arc length
@@ -1015,18 +1094,22 @@
           b++;
         }
         const len = Math.hypot(pts[b][0] - pts[a][0], pts[b][1] - pts[a][1]);
-        geo.uSeg.value[segN].set(pts[a][0], pts[a][1], pts[b][0], pts[b][1]);
-        geo.uSegB.value[segN].set(k, arc, len, 0);
+        SEG[segN].set(pts[a][0], pts[a][1], pts[b][0], pts[b][1]);
+        SEGB[segN].set(k, arc, len, 0);
         arc += len; segN++; a = b;
       }
     });
     geo.uSegCount.value = segN;
+    { const d = tSeg.image.data; for (let i = 0; i < segN; i++) { SEG[i].toArray(d, i * 4); SEGB[i].toArray(d, (MAXS + i) * 4); } tSeg.needsUpdate = true; }
+    packNodes();
 
     // ---------- heightfield bake (procedural geometry + shadows + AO) ----------
     const dom = new THREE.Vector4(-40, -40, W + 80, H + 80);
     const TW = Math.round(dom.z * DPU), TH = Math.round(dom.w * DPU);
-    const rtH = new THREE.WebGLRenderTarget(TW, TH, { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
-    const rtAO = new THREE.WebGLRenderTarget(TW, TH, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+    const rtH = new THREE.WebGLRenderTarget(TW, TH, { format: THREE.RedFormat, type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+    const rtAO = new THREE.WebGLRenderTarget(TW, TH, { format: THREE.RGFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+    // nearest-connector field: baked once (connectors never move), read per pixel instead of searching every segment
+    const rtF = new THREE.WebGLRenderTarget(Math.round(dom.z * DPU * 0.5), Math.round(dom.w * DPU * 0.5), { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
     const quadScene = new THREE.Scene();
     const quadCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
     const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2));
@@ -1037,8 +1120,10 @@
     // While cards are still appearing the geometry is re-baked often, so it uses a light
     // third-resolution set; one full-resolution bake follows once everything is visible.
     const LO = 3;
-    const rtHl = new THREE.WebGLRenderTarget(Math.round(TW / LO), Math.round(TH / LO), { type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
-    const rtAOl = new THREE.WebGLRenderTarget(Math.round(TW / LO), Math.round(TH / LO), { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+    const rtHl = new THREE.WebGLRenderTarget(Math.round(TW / LO), Math.round(TH / LO), { format: THREE.RedFormat, type: THREE.HalfFloatType, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+    const rtAOl = new THREE.WebGLRenderTarget(Math.round(TW / LO), Math.round(TH / LO), { format: THREE.RGFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+    const fieldMat = new THREE.ShaderMaterial(Object.assign({ uniforms: Object.assign({ uDomF: { value: dom } }, geo), vertexShader: QUAD_VS, fragmentShader: FIELD_FS }, OPAQUE));
+    quad.material = fieldMat; renderer.setRenderTarget(rtF); renderer.render(quadScene, quadCam);
     function bake(lo) {
       const h = lo ? rtHl : rtH, a = lo ? rtAOl : rtAO;
       quad.material = heightMat; renderer.setRenderTarget(h); renderer.render(quadScene, quadCam);
@@ -1053,10 +1138,18 @@
       tH: { value: rtH.texture }, tAO: { value: rtAO.texture }, uDom: { value: dom },
       uPx: { value: 1 }, uDpr: { value: 1 }, uTime: time, uTexel: { value: 1 / DPU }, uCss: { value: new THREE.Vector2(1, 1) },
       uKeyL: { value: KEY }, uArea: { value: v4s(2) }, uAreaB: { value: v4s(2) }, uPoint: { value: new THREE.Vector4() },
-      uEdgeAct: { value: v4s(MAXE) }, uActRect: { value: new THREE.Vector4() }, uActB: { value: new THREE.Vector2(10, -1) },
+      tEdge: { value: tEdge }, tField: { value: rtF.texture }, uDomF: { value: dom },
+      uActRect: { value: new THREE.Vector4() }, uActB: { value: new THREE.Vector2(10, -1) },
       uActDur: { value: MODE.actDur }, uCyan: { value: CYAN }, uTint: { value: TINT },
-      uNodeFx: { value: v4s(MAXN).map(v => v.set(0, -1, 0, 0)) }, uBuild: { value: new THREE.Vector4() }, uShockT: { value: -1 },
-      uLaneOn: { value: new Array(MAXL).fill(0) },
+      uBuild: { value: new THREE.Vector4() }, uShockT: { value: -1 },
+      uLaneOn: { value: new Array(MAXL).fill(0) }, uLaneTint: { value: LOOK.laneTint },
+      uBgG: { value: new THREE.Vector4(LOOK.bg.rx, LOOK.bg.ry, LOOK.bg.cx, LOOK.bg.cy) },
+      uBgC0: { value: c3v(LOOK.bg.c0) }, uBgC1: { value: c3v(LOOK.bg.c1) }, uBgC2: { value: c3v(LOOK.bg.c2) }, uBgStop: { value: LOOK.bg.stop },
+      uGrid: { value: new THREE.Vector4(LOOK.grid.pitch, LOOK.grid.width, LOOK.grid.alpha, 0) }, uGridC: { value: c3v(LOOK.grid.color) },
+      uSheetL: { value: new THREE.Vector3(LOOK.sheet.fill, LOOK.sheet.stroke, LOOK.sheet.strokeW / 2) },
+      uBgRect: { value: v4s(MAXB).map((v, i) => { const r = LOOK.rects[i]; return r ? v.set(r.x, r.y, r.w, r.h) : v; }) },
+      uBgCol: { value: v4s(MAXB).map((v, i) => { const r = LOOK.rects[i]; return r ? v.set(r.rgba[0], r.rgba[1], r.rgba[2], r.rgba[3]) : v; }) },
+      uBgRad: { value: Array.from({ length: MAXB }, (_, i) => (LOOK.rects[i] || {}).r || 0) }, uBgCount: { value: Math.min(MAXB, LOOK.rects.length) },
       uRipRect: { value: v4s(10) }, uRipB: { value: v4s(10) }, uRipCount: { value: 0 }, uFlow: { value: new THREE.Vector2(1, 0) }
     }, geo);
     const pad = 2000;
@@ -1120,7 +1213,7 @@
     const edgeById = Object.fromEntries(E.map(x => [x.id, x]));
 
     // ---------- activation burst ----------
-    const actU = { uRect: { value: new THREE.Vector4() }, uRad: { value: 10 }, uT: { value: 99 }, uDur: { value: MODE.actDur },
+    const actU = { uRect: { value: new THREE.Vector4() }, uRad: { value: 10 }, uT: { value: 99 }, uDur: { value: MODE.actDur }, uFx: { value: FX },
       uI: { value: 0 }, uTime: time, uCyan: { value: CYAN } };
     const actMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
       new THREE.ShaderMaterial(Object.assign({ defines, uniforms: actU, vertexShader: WORLD_VS, fragmentShader: ACT_FS }, ADD)));
@@ -1149,23 +1242,23 @@
       for (let i = 0; i < 300; i++) inst.push([rnd(), 0.8 + rnd() * 0.4, i % 2 ? 1 : -1, 1]);           // helical filaments
       for (let i = 0; i < 140; i++) inst.push([rnd(), 0.7 + rnd() * 0.5, rnd() > 0.5 ? 1 : -1, 2]);      // outer sparks
       const streamU = { tPath: { value: tPath }, uRow: { value: 0 }, uLen: { value: 1 }, uTime: time, uHead: { value: -99 }, uTail: { value: -99 },
-        uI: { value: 0 }, uPx: { value: 1 }, uExt: { value: CINE.ext }, uFlowK: { value: MODE.flowK || 1 }, uCyan: { value: CYAN } };
+        uI: { value: 0 }, uPx: { value: 1 }, uExt: { value: CINE.ext * FX }, uFlowK: { value: MODE.flowK || 1 }, uFx: { value: FX }, uCyan: { value: CYAN } };
       const stream = new THREE.Mesh(trailGeometry(14, inst), new THREE.ShaderMaterial(Object.assign({ uniforms: streamU, vertexShader: STREAM_VS, fragmentShader: TRAIL_FS, side: THREE.DoubleSide }, ADD)));
       stream.frustumCulled = false; stream.visible = false;
       const spInst = [];
       for (let i = 0; i < 380; i++) spInst.push([rnd(), rnd(), rnd() > 0.5 ? 1 : -1, 1]);
-      const spiralU = { uC: { value: new THREE.Vector2() }, uDir: { value: new THREE.Vector2(1, 0) }, uTime: time, uLvl: { value: 0 }, uPx: { value: 1 }, uCyan: { value: CYAN } };
+      const spiralU = { uC: { value: new THREE.Vector2() }, uDir: { value: new THREE.Vector2(1, 0) }, uTime: time, uLvl: { value: 0 }, uPx: { value: 1 }, uFx: { value: FX }, uCyan: { value: CYAN } };
       const spiral = new THREE.Mesh(trailGeometry(8, spInst), new THREE.ShaderMaterial(Object.assign({ uniforms: spiralU, vertexShader: SPIRAL_VS, fragmentShader: TRAIL_FS, side: THREE.DoubleSide }, ADD)));
       spiral.frustumCulled = false; spiral.visible = false;
       const pfx = kind => {
-        const u = { uC: { value: new THREE.Vector2() }, uT: { value: 0 }, uLvl: { value: 0 }, uKind: { value: kind }, uTime: time, uCyan: { value: CYAN } };
+        const u = { uC: { value: new THREE.Vector2() }, uT: { value: 0 }, uLvl: { value: 0 }, uKind: { value: kind }, uTime: time, uFx: { value: FX }, uCyan: { value: CYAN } };
         const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.ShaderMaterial(Object.assign({ uniforms: u, vertexShader: WORLD_VS, fragmentShader: POINTFX_FS }, ADD)));
-        m.scale.set(kind ? 180 : 360, kind ? 180 : 240, 1); m.visible = false;
+        m.scale.set((kind ? 180 : 360) * FX, (kind ? 180 : 240) * FX, 1); m.visible = false;
         return { m, u };
       };
       const flare = pfx(0), core = pfx(1), dstCore = pfx(1);
       // energy accumulating at the destination's entry while the stream arrives
-      const dstU = { uC: { value: new THREE.Vector2() }, uDir: { value: new THREE.Vector2(1, 0) }, uTime: time, uLvl: { value: 0 }, uPx: { value: 1 }, uCyan: { value: CYAN } };
+      const dstU = { uC: { value: new THREE.Vector2() }, uDir: { value: new THREE.Vector2(1, 0) }, uTime: time, uLvl: { value: 0 }, uPx: { value: 1 }, uFx: { value: FX }, uCyan: { value: CYAN } };
       const dstSpiral = new THREE.Mesh(spiral.geometry, new THREE.ShaderMaterial(Object.assign({ uniforms: dstU, vertexShader: SPIRAL_VS, fragmentShader: TRAIL_FS, side: THREE.DoubleSide }, ADD)));
       dstSpiral.frustumCulled = false; dstSpiral.visible = false;
       sceneE.add(stream, spiral, flare.m, core.m, dstCore.m, dstSpiral);
@@ -1181,7 +1274,7 @@
         pulse: {},       // nodeIdx -> { t, w }
         path: [],        // walkthrough path since the last reset: { kind: 'node'|'edge', ref }
         comp: null,      // completion sequence
-        lastStep: stepIds.sort((a, b) => (nodes[a].data.order || 0) - (nodes[b].data.order || 0)).pop() };
+        lastStep: stepIds.filter(id => nodes[id].data && nodes[id].data.order).sort((a, b) => nodes[a].data.order - nodes[b].data.order).pop() };
     }
 
     // ---------- post: bloom on the energy buffer only ----------
@@ -1195,10 +1288,10 @@
       tS: { value: rtS.texture }, tE: { value: rtE.texture },
       tB1: { value: bloomRT[1].texture }, tB2: { value: bloomRT[3].texture }, tB3: { value: bloomRT[5].texture },
       uBloom: { value: 1.2 }, uPx: { value: 1 }, uEnergy: { value: 0 }, uView: { value: new THREE.Vector4() },
-      uNode: geo.uNode, uNodeB: geo.uNodeB, uNodeCount: geo.uNodeCount,
+      tNode: geo.tNode, uNodeCount: geo.uNodeCount,
       uShockRect: { value: new THREE.Vector4() }, uShock: { value: new THREE.Vector3(10, 1, MODE.id >= 3 ? 1 : 0) },
       uShockRect2: { value: new THREE.Vector4() }, uShock2: { value: new THREE.Vector3(10, 1, MODE.id === 4 ? 1 : 0) },
-      uMaskE: { value: MODE.id === 4 ? 0 : 1 }
+      uMaskE: { value: MODE.id === 4 ? 0 : 1 }, uFx: { value: FX }
     };
     const compMat = new THREE.ShaderMaterial(Object.assign({ uniforms: compU, vertexShader: QUAD_VS, fragmentShader: COMPOSITE_FS }, OPAQUE));
 
@@ -1237,7 +1330,7 @@
         const i = nodeIndex[id];
         cine.path.push({ kind: 'node', ref: i });
         // main ripple (in step with the shockwave), then each related block lights up the moment the front reaches it
-        cine.ripples.push({ idx: i, age: -CINE.shockDelay, amp: 1, scale: 1 });
+        cine.ripples.push({ idx: i, age: -CINE.shockDelay, amp: 1, scale: FX });
         const A = nodes[id], rel = cine.rel[id] || {};
         Object.keys(rel).forEach(rid => {
           if (nodeIndex[rid] == null) return;
@@ -1279,7 +1372,7 @@
     function onDwell(id, dur, next, hold) {
       if (!cine || nodeIndex[id] == null) return;
       // reaching the last process step closes the workflow: hold a little longer for the completion sweep
-      const completes = id === cine.lastStep && cine.path.some(s => s.kind === 'edge');
+      const completes = ((hold && hold.complete) || id === cine.lastStep) && cine.path.some(s => s.kind === 'edge');
       let extra = 0;
       if (completes) {
         extra = Math.max(0, CINE.compDelay + CINE.compSweep + CINE.compStay - dur);   // the sweep finishes before the walkthrough moves on
@@ -1308,8 +1401,8 @@
     hub.on('speed', onSpeed);
     if (CIN && hub.setPace) hub.setPace(MODE.pace, MODE.travelPace);
     // attached mid-tour (mode switch): pick up the card that is active right now
-    const curActive = svg.querySelector('.pv-node.is-active');
-    if (curActive && nodeIndex[curActive.dataset.id] != null) { glow[curActive.dataset.id] = { v: 1, target: 1 }; }
+    const curActive = C.activeNode ? C.activeNode() : null;
+    if (curActive && nodeIndex[curActive] != null) { glow[curActive] = { v: 1, target: 1 }; }
 
     // Follow the SVG intro reveal: the geometry rises with its cards.
     let revealDone = false, bakeKey = '', bakeSkip = 0;
@@ -1317,12 +1410,12 @@
       const op = el => (!el ? 1 : parseFloat(getComputedStyle(el).opacity) || 0);
       geo.uSheetA.value = op(C.sheet);
       let all = geo.uSheetA.value > 0.999;
-      nodeIds.forEach((id, i) => { const v = op(nodes[id].inner); geo.uNodeB.value[i].z = v; all = all && v > 0.999; });
+      nodeIds.forEach((id, i) => { const v = op(nodes[id].inner); NODEB[i].z = v; all = all && v > 0.999; });
       if (all && !started) { started = true; startedAt = clock; }
       return all;
     }
     function rebakeIfNeeded() {
-      const k = geo.uNodeB.value.slice(0, nodeIds.length).map(v => v.z.toFixed(2)).join(',');
+      const k = NODEB.slice(0, nodeIds.length).map(v => v.z.toFixed(2)).join(',');
       if (k !== bakeKey && bakeSkip-- <= 0) { bakeKey = k; bakeSkip = 2; bake(true); }
     }
 
@@ -1365,13 +1458,13 @@
       // activation timeline
       if (act && !reduced) {
         act.t += adt;
-        const n = geo.uNode.value[act.idx], r = geo.uNodeB.value[act.idx].x;
+        const n = NODE[act.idx], r = NODEB[act.idx].x;
         surfU.uActRect.value.copy(n); surfU.uActB.value.set(r, act.t);
         const st = CIN ? act.t - CINE.shockDelay : act.t;   // D: the shockwave follows the arrival flare
         actU.uRect.value.copy(n); actU.uRad.value = r; actU.uT.value = st;
         const g = glow[nodeIds[act.idx]];
         actU.uI.value = g ? g.v : 0;
-        const m = 360;
+        const m = 360 * FX;
         actMesh.position.set(n.x + n.z / 2, -(n.y + n.w / 2), 10);
         actMesh.scale.set(n.z + m * 2, n.w + m * 2, 1);
         actMesh.visible = CIN ? st < MODE.actDur : actU.uI.value > 0.01 || act.t < MODE.actDur;
@@ -1380,10 +1473,10 @@
       } else { surfU.uActB.value.y = -1; actMesh.visible = false; compU.uShock.value.y = 1; surfU.uShockT.value = -1; }
       if (CIN && prevAct && !reduced && prevAct.t < MODE.actDur + 1) {
         prevAct.t += adt;
-        const n = geo.uNode.value[prevAct.idx], r = geo.uNodeB.value[prevAct.idx].x, st = prevAct.t - CINE.shockDelay;
+        const n = NODE[prevAct.idx], r = NODEB[prevAct.idx].x, st = prevAct.t - CINE.shockDelay;
         actU2.uRect.value.copy(n); actU2.uRad.value = r; actU2.uT.value = st; actU2.uI.value = 0;
         actMesh2.position.set(n.x + n.z / 2, -(n.y + n.w / 2), 10);
-        actMesh2.scale.set(n.z + 720, n.w + 720, 1);
+        actMesh2.scale.set(n.z + 720 * FX, n.w + 720 * FX, 1);
         actMesh2.visible = st < MODE.actDur;
         compU.uShockRect2.value.copy(n); compU.uShock2.value.x = r; compU.uShock2.value.y = st < 0 ? 1 : Math.min(1, st / MODE.actDur);
       } else { actMesh2.visible = false; compU.uShock2.value.y = 1; }
@@ -1391,13 +1484,18 @@
       // D: build-up → stream → arrival flare (shockwave + scan are keyed to the activation above)
       if (cine) {
         const C2 = cine;
-        const activeLane = (svg.querySelector('.pv-lane.is-active') || {}).dataset;
+        const activeLane = C.activeLane ? C.activeLane() : null;
         lanes.forEach((l, i) => {   // mirrors the SVG band's 0.9 s fill transition
           const on = surfU.uLaneOn.value;
-          on[i] += ((activeLane && activeLane.id === l.id ? 1 : 0) - on[i]) * clamp01(dt * 3.2);
+          on[i] += ((activeLane === l.id ? 1 : 0) - on[i]) * clamp01(dt * 3.2);
+        });
+        LOOK.rects.slice(0, MAXB).forEach((r, i) => {   // background fills follow their SVG state (e.g. compare mode)
+          if (!r.el) return;
+          const fo = parseFloat(getComputedStyle(r.el).fillOpacity);
+          surfU.uBgCol.value[i].w = r.rgba[3] * (isNaN(fo) ? 1 : fo);
         });
         nodeIds.forEach((id, i) => {
-          const fx = surfU.uNodeFx.value[i];
+          const fx = NODEFX[i];
           fx.x = glow[id] ? glow[id].v : 0;
           const sa = act && act.idx === i ? act : prevAct && prevAct.idx === i ? prevAct : null;   // the previous scan finishes while the next card starts
           fx.y = sa && !reduced ? (sa.t - CINE.scanDelay) / CINE.scanDur : -1;
@@ -1467,14 +1565,14 @@
           const q = C2.pending[i];
           if (clock < q.at) continue;
           C2.pulse[q.idx] = { t: 0, w: q.w };
-          if (q.w >= 1) C2.ripples.push({ idx: q.idx, age: 0, amp: 0.32, scale: 0.5 });   // direct relations answer with their own small wave
+          if (q.w >= 1) C2.ripples.push({ idx: q.idx, age: 0, amp: 0.32, scale: 0.5 * FX });   // direct relations answer with their own small wave
           C2.pending.splice(i, 1);
         }
         C2.ripples.forEach(r => { r.age += adt; });
         C2.ripples = C2.ripples.filter(r => r.age < 3.0).slice(-10);
         const rr = reduced ? [] : C2.ripples;
         surfU.uRipCount.value = rr.length;
-        rr.forEach((r, k) => { surfU.uRipRect.value[k].copy(geo.uNode.value[r.idx]); surfU.uRipB.value[k].set(geo.uNodeB.value[r.idx].x, r.age, r.amp, r.scale); });
+        rr.forEach((r, k) => { surfU.uRipRect.value[k].copy(NODE[r.idx]); surfU.uRipB.value[k].set(NODEB[r.idx].x, r.age, r.amp, r.scale); });
         const pz = {};
         for (const k in C2.pulse) {
           const q = C2.pulse[k];
@@ -1502,13 +1600,13 @@
             if (x >= 1 && !cp.rippled) {   // a broad, gentle closing wave from the final card
               cp.rippled = true;
               const lastN = cp.seq.slice().reverse().find(it => it.kind === 'node');
-              if (lastN) C2.ripples.push({ idx: lastN.ref, age: 0, amp: 0.5, scale: 1.25 });
+              if (lastN) C2.ripples.push({ idx: lastN.ref, age: 0, amp: 0.5, scale: 1.25 * FX });
             }
             if (level <= 0) C2.comp = null;
           }
         }
         C2.compE = compE;
-        nodeIds.forEach((id, i) => { surfU.uNodeFx.value[i].z = reduced ? 0 : Math.max(pz[i] || 0, compN[i] || 0); });
+        nodeIds.forEach((id, i) => { NODEFX[i].z = reduced ? 0 : Math.max(pz[i] || 0, compN[i] || 0); });
       }
 
       // energy
@@ -1529,8 +1627,8 @@
         x.actU.uFlare.value = x.flareT >= 0 ? 1 - ft : 0;
         x.actU.uFlareR.value = 3 + 9 * (1 - Math.pow(1 - ft, 3));
         x.actU.uComp.value.set(ce ? ce.head : 0, cI);
-        if (cI * 1.3 > x.act_v) surfU.uEdgeAct.value[k].set(reduced ? 0 : cI * 1.3, ce.head, x.actU.uFlare.value, x.e.len);
-        else surfU.uEdgeAct.value[k].set(reduced ? 0 : x.act_v, x.head, x.actU.uFlare.value, x.e.len);
+        if (cI * 1.3 > x.act_v) EDGEACT[k].set(reduced ? 0 : cI * 1.3, ce.head, x.actU.uFlare.value, x.e.len);
+        else EDGEACT[k].set(reduced ? 0 : x.act_v, x.head, x.actU.uFlare.value, x.e.len);
         energy = energy || on;
       });
       const P = surfU.uPoint.value;
@@ -1542,6 +1640,7 @@
       } else P.w = 0;
 
       // passes
+      packNodes(); packEdges();
       renderer.setRenderTarget(rtS); renderer.clear(); renderer.render(sceneS, camera);
       compU.uEnergy.value = energy ? 1 : 0;
       if (energy) {
@@ -1574,25 +1673,29 @@
       if (cine) { cine.tPath.dispose(); [cine.stream, cine.spiral, cine.flare.m, cine.core.m, cine.dstCore.m].forEach(m => m.geometry.dispose()); }
       E.forEach(x => x.g.dispose());
       [sceneS, sceneE].forEach(sc => sc.traverse(o => { if (o.material) o.material.dispose(); }));
-      [rtS, rtE, rtH, rtAO, rtHl, rtAOl].concat(bloomRT).forEach(r => r.dispose());
-      [heightMat, aoMat, blurMat, compMat].forEach(m => m.dispose());
+      [rtS, rtE, rtH, rtAO, rtHl, rtAOl, rtF].concat(bloomRT).forEach(r => r.dispose());
+      [heightMat, aoMat, blurMat, compMat, fieldMat].forEach(m => m.dispose());
+      [tNode, tSeg, tEdge].forEach(t => t.dispose());
       quad.geometry.dispose(); surface.geometry.dispose(); actMesh.geometry.dispose(); actMesh2.geometry.dispose();
+      cv.removeEventListener('webglcontextlost', onLost);
       renderer.dispose();
+      renderer.forceContextLoss();   // release the context now (detail diagrams create one per visit)
       cv.remove();
       container.classList.remove('pv--gl');   // SVG sheet + grid come back exactly as before
       delete container.dataset.gl;
     }
     // If the GPU drops the context, fall back to the plain SVG rendering.
-    cv.addEventListener('webglcontextlost', e => { e.preventDefault(); detach(); }, { once: true });
+    function onLost(e) { e.preventDefault(); detach(); }
+    cv.addEventListener('webglcontextlost', onLost);
 
     return {
       detach, mode: modeKey, name: MODE.name,
       /* read-only snapshot of the cinematic timeline (for verification) */
       state: () => cine && { build: cine.build && +cine.build.lvl.toFixed(2), flow: cine.flow && { edge: cine.flow.x.id, head: +cine.streamU.uHead.value.toFixed(1), tail: +cine.streamU.uTail.value.toFixed(1), I: +cine.streamU.uI.value.toFixed(2) },
-        stream: cine.stream.visible, flare: cine.flare.m.visible, shock: surfU.uShockT.value, scan: act && +(surfU.uNodeFx.value[act.idx].y).toFixed(2),
-        ripples: surfU.uRipCount.value, pulses: nodeIds.filter((id, i) => surfU.uNodeFx.value[i].z > 0.05), dst: cine.dstCore.m.visible, comp: cine.comp && +cine.comp.t.toFixed(2) },
+        stream: cine.stream.visible, flare: cine.flare.m.visible, shock: surfU.uShockT.value, scan: act && +(NODEFX[act.idx].y).toFixed(2),
+        ripples: surfU.uRipCount.value, pulses: nodeIds.filter((id, i) => NODEFX[i].z > 0.05), dst: cine.dstCore.m.visible, comp: cine.comp && +cine.comp.t.toFixed(2) },
       relations: () => cine && cine.rel,
-      cubeDepths: () => Object.fromEntries(nodeIds.map((id, i) => [id, geo.uNodeB.value[i].y]))
+      cubeDepths: () => Object.fromEntries(nodeIds.map((id, i) => [id, NODEB[i].y]))
     };
   }
 
