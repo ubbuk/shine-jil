@@ -159,8 +159,11 @@
 .src-order-only .src-head { position: absolute; inset: 0 0 auto auto; padding: 0; border: 0; z-index: 2; }
 .src-order-only .src-head h2, .src-order-only .src-head p, .src-order-only .src-left, .src-order-only .src-scan figcaption { display: none; }
 .src-order-only .src-body { grid-template-columns: minmax(0, 1fr); }
-.src-order-only { position: relative; width: min(980px, 100%); }
-.src-order-only .src-viewer { padding: 28px 56px 32px; }
+.src-order-only { position: relative; width: min(760px, 100%); }
+/* the whole order page fits in one view: no scrolling, the scan scales to the panel height */
+.src-order-only .src-viewer { display: flex; justify-content: center; align-items: center; overflow: hidden; padding: 20px 52px; }
+.src-order-only .src-viewer--scan .src-scan { width: auto; height: 100%; display: flex; justify-content: center; }
+.src-order-only .src-scan img { width: auto; height: 100%; max-width: 100%; object-fit: contain; }
 .src-scan figcaption { margin-top: 6px; font-size: 12px; color: var(--ink-3); }
 
 @media (max-width: 900px) {
