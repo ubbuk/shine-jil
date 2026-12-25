@@ -40,7 +40,7 @@
     for (let i = 0; i <= n; i++) {
       const p = path.getPointAtLength((len * i) / n);
       pts[i * 2] = p.x; pts[i * 2 + 1] = p.y;
-    }
+    } 
     return {
       len,
       at(t) {

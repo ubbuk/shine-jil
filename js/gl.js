@@ -38,7 +38,7 @@
     d: { id: 4, name: 'Кино урсгал', key: [-0.45, -0.62, 0.8], lightZ: 12, actDur: 1.6, pace: 0.405, travelPace: 0.675, flowK: 2 }   // dwell −70 %, transfer 2× faster
   };
   // Mode D cinematic timeline (seconds, relative to the event that starts each stage)
-  const CINE = { build: 1.2, shockDelay: 0.05, shockDur: 1.6, scanDelay: 0.3, scanDur: 1.1, flareDur: 1.4, drain: 0.6, ext: 40,
+  const CINE = { build: 1.2, sweepDur: 0.9, shockDelay: 0.05, shockDur: 1.6, scanDelay: 0.3, scanDur: 1.1, flareDur: 1.4, drain: 0.6, ext: 40,
     compDelay: 0.6, compHold: 1.5, compSweep: 1.5, compStay: 0.6, compFade: 1.3 };   // completion sequence at the last step
 
   /*
@@ -441,6 +441,22 @@
 
     ${PV.cards3d ? PV.cards3d.GLSL : ""}
 
+    // D: Energy Sweep beam across a card (and on into its extruded faces). t: 0..1 progress.
+    // Returns x = luminous core, y = cyan body, z = trailing glow; the beam runs left → right at 60°.
+    vec3 sweepBeam(vec2 p, vec4 R, float t) {
+      if (t < 0.0 || t >= 1.0) return vec3(0.0);
+      vec2 n = vec2(0.86603, 0.5);                                 // normal of a 60° beam
+      float a = dot(p - R.xy, n), aMax = R.z * n.x + R.w * n.y;
+      float Wb = R.z * 0.22 * n.x;                                 // beam width ≈ 22 % of the card width
+      float e = t * t * (3.0 - 2.0 * t);                           // smooth sweep across the whole card
+      float x = a - mix(-Wb * 1.2, aMax + Wb * 1.2, e);
+      float env = smoothstep(0.0, 0.08, t) * (1.0 - smoothstep(0.82, 1.0, t));
+      float core = exp(-pow(x / (Wb * 0.16), 2.0));
+      float body = exp(-pow(x / (Wb * 0.55), 2.0));
+      float trail = x < 0.0 ? exp(x / (Wb * 1.6)) * (1.0 - body) : 0.0;
+      return vec3(core, body, trail) * env;
+    }
+
     // D: card bodies are drawn here, beneath the SVG text, with the exact original fills
     // (3D cards: a light silver-gray front with a faint brushed finish)
     vec3 cardFill(vec4 R, vec4 B, vec3 under, vec2 p) {
@@ -475,6 +491,14 @@
         float k = uPoint.w * exp(-length(p - uPoint.xy) / 46.0);
         float cs = caustic((p - uFlow * uTime * 26.0) / 80.0, uTime * 1.1);
         c = mix(c, uTint, clamp(k * (0.30 + 0.45 * cs), 0.0, 0.6));
+      }
+      // Energy Sweep: bright diagonal beam on arrival, the card energized from within as it passes
+      if (Fx.w >= 0.0 && Fx.w < 1.0) {
+        vec3 b = sweepBeam(p, R, Fx.w);
+        float inner = sin(3.14159 * Fx.w) * 0.12;
+        c = mix(c, uTint, inner);
+        c = mix(c, vec3(0.0, 0.74, 0.86), clamp(b.y * 0.78 + b.z * 0.32, 0.0, 0.85));   // saturated cyan body + trailing glow
+        c = mix(c, vec3(1.0), clamp(b.x * 0.95, 0.0, 0.95));                           // intense white core
       }
       // synchronized pulse (related management / support units, completion sweep)
       if (Fx.z > 0.001) {
@@ -688,6 +712,8 @@
         col *= 1.0 - (0.2 * exp(-max(dEnd, 0.0) / 3.0) + 0.07 * exp(-max(dEnd, 0.0) / 14.0)) * step(0.0, dEnd) * NB(i).z;   // contact shadow of the side faces
         if (fc.a > 0.0) {   // dynamic reflections: ripple crests, the travelling energy and the lit card sweep across the faces
           float refl = rCrest * 0.9 + rg * 0.35;
+          vec4 FxI = NF(i);
+          if (FxI.w >= 0.0 && FxI.w < 1.0) { vec3 b = sweepBeam(p, NR(i), FxI.w); refl += b.x * 1.2 + b.y * 0.75 + b.z * 0.3; }
           if (uPoint.w > 0.002) refl += uPoint.w * exp(-length(p - uPoint.xy) / 70.0) * 0.8;
           for (int j = 0; j < 2; j++) if (uAreaB[j].z > 0.002) refl += uAreaB[j].z * exp(-max(sdRR(p, uArea[j], uAreaB[j].x), 0.0) / 40.0) * 0.35;
           fc.rgb = mix(fc.rgb, vec3(0.9, 0.98, 1.0), clamp(refl, 0.0, 0.6));
@@ -817,7 +843,7 @@
   const ACT_FS = `
     uniform vec4 uRect;
     uniform float uFx;           // effect scale (diagram units per unified-map unit)
-    uniform float uRad, uT, uDur, uI, uTime;
+    uniform float uRad, uT, uDur, uI, uTime, uSweep;
     uniform vec3 uCyan;
     varying vec2 vP;
     float sdRR(vec2 p, vec4 r, float rad) { vec2 h = r.zw * 0.5; vec2 q = abs(p - r.xy - h) - h + rad; return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - rad; }
@@ -858,6 +884,15 @@
       float front3 = exp(-pow((s - R3) / 2.4, 2.0)) * step(0.45, uT) * (1.0 - t3);
       col = (hot * front * 3.4 + vec3(0.95, 0.995, 1.0) * edge * 2.6 + uCyan * (wake * 0.55 + trail * 0.18)
            + vec3(0.9, 0.97, 1.0) * front2 * 1.1 + mix(uCyan, hot, 0.5) * front3 * 0.8) * pow(1.0 - t, 1.6) * alive;
+      if (uSweep >= 0.0 && uSweep < 1.0) {   // Energy Sweep beam: emissive inside the card → directional bloom
+        vec2 nb = vec2(0.86603, 0.5);
+        float a = dot(vP - uRect.xy, nb), aMax = uRect.z * nb.x + uRect.w * nb.y, Wb = uRect.z * 0.22 * nb.x;
+        float e = uSweep * uSweep * (3.0 - 2.0 * uSweep), xb = a - mix(-Wb * 1.2, aMax + Wb * 1.2, e);
+        float env = smoothstep(0.0, 0.08, uSweep) * (1.0 - smoothstep(0.82, 1.0, uSweep));
+        float inside = 1.0 - smoothstep(-1.0, 0.5, sdRR(vP, uRect, uRad));
+        float bc = exp(-pow(xb / (Wb * 0.16), 2.0)), bb = exp(-pow(xb / (Wb * 0.55), 2.0)), bt = xb < 0.0 ? exp(xb / (Wb * 1.6)) : 0.0;
+        col += (vec3(0.95, 1.0, 1.0) * bc * 1.6 + uCyan * bb * 0.95 + uCyan * bt * 0.3) * env * inside;
+      }
     #endif
       gl_FragColor = vec4(col, max(col.r, max(col.g, col.b)));
     }`;
@@ -1290,7 +1325,7 @@
     const edgeById = Object.fromEntries(E.map(x => [x.id, x]));
 
     // ---------- activation burst ----------
-    const actU = { uRect: { value: new THREE.Vector4() }, uRad: { value: 10 }, uT: { value: 99 }, uDur: { value: MODE.actDur }, uFx: { value: FX },
+    const actU = { uRect: { value: new THREE.Vector4() }, uRad: { value: 10 }, uT: { value: 99 }, uSweep: { value: -1 }, uDur: { value: MODE.actDur }, uFx: { value: FX },
       uI: { value: 0 }, uTime: time, uCyan: { value: CYAN } };
     const actMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
       new THREE.ShaderMaterial(Object.assign({ defines, uniforms: actU, vertexShader: WORLD_VS, fragmentShader: ACT_FS }, ADD)));
@@ -1539,6 +1574,7 @@
         surfU.uActRect.value.copy(n); surfU.uActB.value.set(r, act.t);
         const st = CIN ? act.t - CINE.shockDelay : act.t;   // D: the shockwave follows the arrival flare
         actU.uRect.value.copy(n); actU.uRad.value = r; actU.uT.value = st;
+        actU.uSweep.value = CIN && act.t < CINE.sweepDur ? act.t / CINE.sweepDur : -1;
         const g = glow[nodeIds[act.idx]];
         actU.uI.value = g ? g.v : 0;
         const m = 360 * FX;
@@ -1552,6 +1588,7 @@
         prevAct.t += adt;
         const n = NODE[prevAct.idx], r = NODEB[prevAct.idx].x, st = prevAct.t - CINE.shockDelay;
         actU2.uRect.value.copy(n); actU2.uRad.value = r; actU2.uT.value = st; actU2.uI.value = 0;
+        actU2.uSweep.value = prevAct.t < CINE.sweepDur ? prevAct.t / CINE.sweepDur : -1;
         actMesh2.position.set(n.x + n.z / 2, -(n.y + n.w / 2), 10);
         actMesh2.scale.set(n.z + 720 * FX, n.w + 720 * FX, 1);
         actMesh2.visible = st < MODE.actDur;
@@ -1576,6 +1613,7 @@
           fx.x = glow[id] ? glow[id].v : 0;
           const sa = act && act.idx === i ? act : prevAct && prevAct.idx === i ? prevAct : null;   // the previous scan finishes while the next card starts
           fx.y = sa && !reduced ? (sa.t - CINE.scanDelay) / CINE.scanDur : -1;
+          fx.w = sa && !reduced && sa.t < CINE.sweepDur ? sa.t / CINE.sweepDur : -1;   // Energy Sweep progress
           if (fx.y >= 1) fx.y = -1;
         });
         const b = C2.build;
@@ -1769,7 +1807,7 @@
       detach, mode: modeKey, name: MODE.name,
       /* read-only snapshot of the cinematic timeline (for verification) */
       state: () => cine && { build: cine.build && +cine.build.lvl.toFixed(2), flow: cine.flow && { edge: cine.flow.x.id, head: +cine.streamU.uHead.value.toFixed(1), tail: +cine.streamU.uTail.value.toFixed(1), I: +cine.streamU.uI.value.toFixed(2) },
-        stream: cine.stream.visible, flare: cine.flare.m.visible, shock: surfU.uShockT.value, scan: act && +(NODEFX[act.idx].y).toFixed(2),
+        stream: cine.stream.visible, flare: cine.flare.m.visible, shock: surfU.uShockT.value, scan: act && +(NODEFX[act.idx].y).toFixed(2), sweep: act ? +(NODEFX[act.idx].w).toFixed(2) : -1,
         ripples: surfU.uRipCount.value, pulses: nodeIds.filter((id, i) => NODEFX[i].z > 0.05), dst: cine.dstCore.m.visible, comp: cine.comp && +cine.comp.t.toFixed(2) },
       relations: () => cine && cine.rel,
       cubeDepths: () => Object.fromEntries(nodeIds.map((id, i) => [id, NODEB[i].y]))
