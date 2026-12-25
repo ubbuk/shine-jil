@@ -48,6 +48,7 @@
       if (gl) { gl.detach(); gl = null; }
       if (m !== 'off') gl = PV.gl.attach(hub, m);
       const cur = gl ? gl.mode : 'off';
+      root.classList.toggle('theme-graphite', cur === 'd');   // Mode D (default): Graphite Gray background, light external text
       Object.keys(glBtns).forEach(k => glBtns[k].classList.toggle('is-on', k === cur));
       const q = new URLSearchParams(location.search);
       q.set('gl', cur);

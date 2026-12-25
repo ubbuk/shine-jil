@@ -1033,6 +1033,16 @@
       sheet: { x: 16, y: 10, w: W - 32, h: H - 20, r: 14, fill: 0.58, stroke: 0.95, strokeW: 1.2 },
       rects: [], laneTint: 0.055
     }, C.look || {});
+    // Mode D theme: Graphite Gray (#53616D) page background on every diagram; card fronts stay white/silver
+    if (MODE.id === 4) {
+      LOOK.bg = Object.assign({}, LOOK.bg, { c0: [94, 108, 120], c1: [83, 97, 109], c2: [72, 85, 95] });
+      LOOK.grid = Object.assign({}, LOOK.grid, { color: [112, 126, 138], alpha: 0.45 });
+      LOOK.sheet = Object.assign({}, LOOK.sheet, { fill: 0.05, stroke: 0.16 });
+      LOOK.rects = LOOK.rects.map(r => {
+        const cls = r.el ? r.el.getAttribute('class') : '';
+        return Object.assign({}, r, { rgba: [1, 1, 1, /lanes__col/.test(cls) ? 0.06 : /header__band/.test(cls) ? 0.05 : 0.03] });
+      });
+    }
     const c3v = a => new THREE.Vector3(a[0] / 255, a[1] / 255, a[2] / 255);
     const DPU = Math.min(DPU_MAX, 2600 / (W + 80));
     const FX = W / 1600;   // effect scale: identical on-screen size of every effect on every diagram

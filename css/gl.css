@@ -37,3 +37,41 @@
 .dv[data-gl="d"] .dv-lanes__col, .dv[data-gl="d"] .dv-lane__band { fill: transparent !important; }
 .dv[data-gl="d"] .dn--gl .dn__shape { fill: transparent !important; filter: none; }
 .dv[data-gl="d"] .de__flow, .dv[data-gl="d"] .de__hot, .dv[data-gl="d"] .dv-particle, .dv[data-gl="d"] .dv-pulse { display: none; }
+
+/* Graphite Gray theme (#53616D) — the default look with Mode D on all 36 diagrams.
+   The WebGL layer draws the graphite page, grid, sheet and lane fills; here only the SVG/HTML parts
+   outside the cards are re-contrasted. Card fronts and everything inside them stay unchanged. */
+.theme-graphite, .theme-graphite .pv, .theme-graphite .app-detail {
+  background: radial-gradient(1200px 820px at 50% 42%, #5e6c78 0%, #53616d 58%, #48555f 100%); }
+/* unified map */
+.theme-graphite .pv-title { fill: #f2f5f7; }
+.theme-graphite .pv-approval { fill: #c9d2da; }
+.theme-graphite .pv-col-label { fill: #aeb9c3; }
+.theme-graphite .pv-col-text { color: #e8edf1; }
+.theme-graphite .pv-rule, .theme-graphite .pv-lane__sep, .theme-graphite .pv-lane-divider { stroke: rgba(255, 255, 255, .22); }
+.theme-graphite .pv-lane__label { color: #e8edf1; }
+.theme-graphite .pv-lane.is-active .pv-lane__label { color: #6fdcee; }
+.theme-graphite .pv-edge__base { stroke: #bac6d0; }
+.theme-graphite .pv-edge__arrow-shape { fill: #bac6d0; }
+.theme-graphite .pv-edge-label { color: #d3dce3; }
+.theme-graphite .pv-edge-label b { color: #f2f5f7; }
+.theme-graphite .pv-footer-legend { color: #aeb9c3; }
+.theme-graphite .pv-footer-company, .theme-graphite .pv-footer-page { fill: #aeb9c3; }
+.theme-graphite .pv-stamp { mix-blend-mode: normal; opacity: .75; }
+.theme-graphite .pv-stamp circle { stroke: #e8858c; }
+.theme-graphite .pv-stamp text { fill: #e8858c; }
+/* detail diagrams */
+.theme-graphite .dv-title { fill: #f2f5f7; }
+.theme-graphite .dv-col-label { fill: #aeb9c3; }
+.theme-graphite .dv-col-text { color: #e8edf1; }
+.theme-graphite .dv-rule, .theme-graphite .dv-col-sep, .theme-graphite .dv-lane__sep, .theme-graphite .dv-grid { stroke: rgba(255, 255, 255, .22); }
+.theme-graphite .dv-lanes__frame { stroke: rgba(255, 255, 255, .24); }
+.theme-graphite .dv-lane__label { color: #e8edf1; }
+.theme-graphite .dv-lane.is-active .dv-lane__label { color: #6fdcee; }
+.theme-graphite .dn--txt .dn__text, .theme-graphite .dn--cell .dn__text, .theme-graphite .dn.is-lit.dn--cell .dn__text { color: #e8edf1; }
+.theme-graphite .de__base { stroke: #bac6d0; }
+.theme-graphite .de__arrow { fill: #bac6d0; }
+.theme-graphite .de__label { fill: #d3dce3; stroke: rgba(83, 97, 109, .92); }
+.theme-graphite .de__label.is-hot { fill: #6fdcee; }
+.theme-graphite .dv-notes { color: #aeb9c3; }
+.theme-graphite .dv-src, .theme-graphite .dv-no { fill: #aeb9c3; }
