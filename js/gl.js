@@ -167,7 +167,7 @@
       for (int i = 0; i < MAXN; i++) { if (i >= uNodeCount) break;
         if (NB(i).w > 1.5) continue;
         float s = sdRR(p, NR(i), NB(i).x);
-        h = mix(h, base + (NB(i).w > 0.5 ? 5.0 : 4.0) * NB(i).z, 1.0 - smoothstep(-1.0, 0.0, s)); }
+        h = mix(h, base + (NB(i).y > 0.5 ? max(5.0, NB(i).y * 0.6) : (NB(i).w > 0.5 ? 5.0 : 4.0)) * NB(i).z, 1.0 - smoothstep(-1.0, 0.0, s)); }   // 3D cards stand as tall as they are deep
       return h;
     #elif MODE == 2
       float e = clamp(-sd / 8.0, 0.0, 1.0);
@@ -192,7 +192,7 @@
       for (int i = 0; i < MAXN; i++) { if (i >= uNodeCount) break;
         if (NB(i).w > 1.5) continue;
         float s = sdRR(p, NR(i), NB(i).x);
-        h = mix(h, base + (NB(i).w > 0.5 ? 5.0 : 4.0) * NB(i).z, 1.0 - smoothstep(-1.0, 0.0, s)); }
+        h = mix(h, base + (NB(i).y > 0.5 ? max(5.0, NB(i).y * 0.6) : (NB(i).w > 0.5 ? 5.0 : 4.0)) * NB(i).z, 1.0 - smoothstep(-1.0, 0.0, s)); }   // 3D cards stand as tall as they are deep
       return h;
     #else
       float inS = 1.0 - smoothstep(-2.0, 0.5, sd);
@@ -682,7 +682,7 @@
         if (uBuild.z > 0.001 && abs(float(i) - uBuild.w) < 0.5) E = max(E, uBuild.z);
         float dEnd;
         vec4 fc = c3Faces(p, NR(i), NB(i).x, NB(i).y, E, Fx.y, eI, de, dEnd);
-        col *= 1.0 - 0.12 * exp(-max(dEnd, 0.0) / 2.5) * step(0.0, dEnd) * NB(i).z;
+        col *= 1.0 - (0.2 * exp(-max(dEnd, 0.0) / 3.0) + 0.07 * exp(-max(dEnd, 0.0) / 14.0)) * step(0.0, dEnd) * NB(i).z;   // contact shadow of the side faces
         col = mix(col, fc.rgb, fc.a * NB(i).z);
       }
       col = mix(col, cardC, cm);
@@ -1128,7 +1128,7 @@
     const isExt = id => nodes[id].kind === 'ext';
     const cubeK = MODE.id === 4 && PV.cards3d ? PV.cards3d.layout(
       nodeIds.filter(id => !isExt(id)).map(id => ({ id, x: nodes[id].x, y: nodes[id].y, w: nodes[id].w, h: nodes[id].h })),
-      { diagramW: W, obstacles: (C.labels || []).concat(C.obstacles || [{ x: 0, y: 0, w: W, h: 186 }], nodeIds.filter(isExt).map(id => ({ x: nodes[id].x, y: nodes[id].y, w: nodes[id].w, h: nodes[id].h }))),
+      { diagramW: W, obstacles: (C.labels || []).concat(C.obstacles || [{ x: 0, y: 0, w: W, h: 178 }], nodeIds.filter(isExt).map(id => ({ x: nodes[id].x, y: nodes[id].y, w: nodes[id].w, h: nodes[id].h }))),
         segments: Object.values(edges).flatMap(e => {
           const n = Math.max(2, Math.ceil(e.len / 6)), pts = Array.from({ length: n + 1 }, (_, i) => e.at(i / n));
           return pts.slice(1).map((b, i) => ({ a: pts[i], b, from: e.from, to: e.to }));

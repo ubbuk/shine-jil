@@ -20,16 +20,16 @@
 
   // ---------------------------------------------------------------------------------------
   const GLSL = `
-    // trace lane a → b with a 45° jog starting at x = 5 (distance, in face units)
-    float c3LineD(float y, float a, float b, float x) {
-      float j = abs(b - a), yl = x < 5.0 ? a : (x < 5.0 + j ? a + sign(b - a) * (x - 5.0) : b);
-      return abs(y - yl) * (x >= 5.0 && x < 5.0 + j ? 0.7071 : 1.0);
+    // trace lane a → b with a 45° jog starting at x = j0 (distance, in face units)
+    float c3LineD(float y, float a, float b, float x, float j0) {
+      float j = abs(b - a), yl = x < j0 ? a : (x < j0 + j ? a + sign(b - a) * (x - j0) : b);
+      return abs(y - yl) * (x >= j0 && x < j0 + j ? 0.7071 : 1.0);
     }
-    // front face: light silver-gray with a faint brushed finish and a soft diagonal sheen
+    // front face: white with a faint brushed finish and a soft diagonal sheen (text stays fully readable)
     vec3 c3Front(vec4 R, vec2 p) {
-      vec3 c = mix(vec3(0.958, 0.966, 0.974), vec3(0.895, 0.91, 0.925), clamp((p.y - R.y) / R.w, 0.0, 1.0));
-      c += (noise(vec2(p.x * 0.06, p.y * 2.5)) - 0.5) * 0.012;
-      return c + vec3(0.025) * exp(-pow(((p.x - R.x) / R.z - (p.y - R.y) / R.w * 0.6 - 0.25) * 3.0, 2.0));
+      vec3 c = mix(vec3(0.992, 0.995, 0.998), vec3(0.948, 0.957, 0.966), clamp((p.y - R.y) / R.w, 0.0, 1.0));
+      c += (noise(vec2(p.x * 0.06, p.y * 2.5)) - 0.5) * 0.008;
+      return min(c + vec3(0.02) * exp(-pow(((p.x - R.x) / R.z - (p.y - R.y) / R.w * 0.6 - 0.25) * 3.0, 2.0)), vec3(1.0));
     }
     // side faces of the swept card. E: energy in the channel (0..1); scanY: scan band position
     // (-1 none); eI / de: energy and distance of the nearest connector (ports).
@@ -42,7 +42,7 @@
       float d = sdRR(p, R, rad);
       if (d <= 0.0) return vec4(0.0);
       float t = 0.0;
-      for (int i = 0; i < 12; i++) {
+      for (int i = 0; i < 16; i++) {
         d = sdRR(p - o * t, R, rad);
         if (d < 0.01 || t >= 1.0) break;
         t = min(1.0, t + d / ol);
@@ -51,71 +51,92 @@
       float cov = clamp(0.5 - dEnd / uPx, 0.0, 1.0);
       if (cov <= 0.0) return vec4(0.0);
       vec2 q = p - o * t, n = sdRRGrad(q, R, rad);
-      float dep = t * ol;
+      float dep = t * ol, dn = t;                     // depth from the front edge (units / 0..1)
       float top = clamp(-n.y, 0.0, 1.0), right = clamp(n.x, 0.0, 1.0);
+      // directional key light from the upper left: lit silver top, right face in graded shade
       vec3 L3 = normalize(vec3(-0.45, -0.85, 0.38));
       float lam = 0.42 + 0.58 * max(dot(normalize(vec3(n, 0.18)), L3), 0.0);
-      vec3 base = mix(vec3(0.60, 0.64, 0.675) * (1.0 - 0.10 * t), vec3(0.905, 0.922, 0.938), top) * (0.9 + 0.1 * lam);
+      vec3 topBase = mix(vec3(0.955, 0.968, 0.978), vec3(0.83, 0.855, 0.875), smoothstep(0.0, 1.0, dn));   // brighter toward the front edge
+      vec3 rightBase = mix(vec3(0.64, 0.68, 0.715), vec3(0.47, 0.51, 0.55), smoothstep(0.0, 1.0, dn));     // darker toward the back
+      vec3 base = mix(rightBase, topBase, top) * (0.92 + 0.08 * lam);
       vec3 col = base;
-      if (top > 0.01) {   // top: micro-pattern + engraved circuit traces (static)
+      if (top > 0.01) {   // top: micro-pattern + engraved circuit layer (static)
         float u = q.x - R.x;
         float dia = abs(fract((u + dep) / 4.0) - 0.5) + abs(fract((u - dep) / 4.0) - 0.5);
-        vec3 tc = base * (1.0 - 0.035 * (1.0 - smoothstep(0.04, 0.12, abs(dia - 0.5))));
-        float tr = 1e3, via = 1e3;
-        for (int L = 0; L < 2; L++) {
-          float cell = floor(u / 14.0), x = u - cell * 14.0, sh = float(L) * 7.3;
-          float a = ol * (0.2 + 0.3 * floor(hash12(vec2(cell, sh)) * 3.0)), b = ol * (0.2 + 0.3 * floor(hash12(vec2(cell + 1.0, sh)) * 3.0));
-          if (L == 1) { a = ol - a; b = ol - b; }
-          tr = min(tr, c3LineD(dep, a, b, x));
-          if (hash12(vec2(cell, sh + 3.1)) > 0.55) via = min(via, length(vec2(x - 1.2, dep - a)));
+        vec3 tc = base * (1.0 - 0.045 * (1.0 - smoothstep(0.04, 0.12, abs(dia - 0.5))));
+        float tr = 1e3, via = 1e3, pad = 1e3;
+        float cellW = max(12.0, ol * 0.75);
+        for (int L = 0; L < 3; L++) {   // three continuous traces hopping between depth lanes
+          float sh = float(L) * 7.3, cw = cellW * (1.0 + 0.35 * float(L));
+          float cell = floor((u + sh * 3.0) / cw), x = u + sh * 3.0 - cell * cw;
+          float a = ol * (0.16 + 0.22 * floor(hash12(vec2(cell, sh)) * 4.0)), b = ol * (0.16 + 0.22 * floor(hash12(vec2(cell + 1.0, sh)) * 4.0));
+          tr = min(tr, c3LineD(dep, a, b, x, cw * 0.35));
+          float h = hash12(vec2(cell, sh + 3.1));
+          if (h > 0.45) via = min(via, length(vec2(x - 1.4, dep - a)));
+          if (h > 0.82) { vec2 pq = abs(vec2(x - cw * 0.75, dep - b)) - vec2(2.2, 1.4); pad = min(pad, max(pq.x, pq.y)); }   // small square pads
         }
-        float groove = 1.0 - smoothstep(0.35, 0.75, tr);
-        float lip = (1.0 - smoothstep(0.75, 1.15, tr)) * (1.0 - groove);
-        float ring = 1.0 - smoothstep(0.25, 0.55, abs(via - 1.1));
-        tc = mix(tc, base * 0.78, groove * 0.85);
-        tc = mix(tc, vec3(1.0), lip * 0.35);
-        tc = mix(tc, base * 0.7, ring * 0.8);
-        tc += vec3(0.05) * exp(-pow((dep / ol - 0.35) * 3.0, 2.0)) * (0.6 + 0.4 * sin(u * 0.02 + 1.3));
-        tc = mix(tc, vec3(0.99), exp(-dep / 0.9) * 0.55);
-        tc = mix(tc, base * 0.8, smoothstep(ol - 1.2, ol, dep) * 0.5);
+        float groove = 1.0 - smoothstep(0.3, 0.65, tr);
+        float lip = (1.0 - smoothstep(0.65, 1.05, tr)) * (1.0 - groove);
+        float ring = 1.0 - smoothstep(0.25, 0.5, abs(via - 1.15));
+        float padE = 1.0 - smoothstep(-0.2, 0.3, pad), padL = (1.0 - smoothstep(0.3, 0.8, abs(pad))) * (1.0 - padE);
+        tc = mix(tc, base * 0.66, groove * 0.9);
+        tc = mix(tc, vec3(1.0), lip * 0.5);
+        tc = mix(tc, base * 0.6, ring * 0.85);
+        tc = mix(tc, base * 0.74, padE * 0.8);
+        tc = mix(tc, vec3(1.0), padL * 0.45);
+        tc += vec3(0.05) * exp(-pow((dep / ol - 0.3) * 3.0, 2.0)) * (0.6 + 0.4 * sin(u * 0.02 + 1.3));   // soft reflection
+        tc = mix(tc, vec3(1.0), exp(-dep / 0.8) * 0.7);                                                     // crisp front bevel
+        tc = mix(tc, base * 0.72, smoothstep(ol - 1.4, ol, dep) * 0.6);                                      // back edge
         col = mix(col, tc, top);
       }
-      if (right > 0.01) {   // right: parallel grooves + recessed energy channel
+      if (right > 0.01) {   // right: sharp parallel grooves + recessed cyan energy channel
         float v = q.y - R.y;
         vec3 rc = base;
-        float g = abs(fract(v / 5.0) - 0.5) * 5.0;
-        rc = mix(rc, base * 0.8, (1.0 - smoothstep(0.3, 0.7, g)) * 0.7);
-        rc = mix(rc, base * 1.12, (1.0 - smoothstep(0.7, 1.1, g)) * smoothstep(0.3, 0.7, g) * 0.4);
-        float cw = abs(dep - ol * 0.5), ch = step(min(9.0, R.w * 0.2), v) * step(v, R.w - min(9.0, R.w * 0.2));
-        float slot = (1.0 - smoothstep(min(2.0, ol * 0.18), min(2.6, ol * 0.24), cw)) * ch;
-        float wall = smoothstep(1.2, 2.2, cw) * slot;
-        rc = mix(rc, vec3(0.30, 0.34, 0.37), slot * 0.9);
-        rc = mix(rc, vec3(0.62, 0.66, 0.70), wall * 0.6);
+        float P = 4.0, g = fract(v / P), deep = step(fract(v / (P * 4.0)), 0.25);     // every 4th groove deeper
+        float gw = mix(0.16, 0.24, deep);
+        float gDark = 1.0 - smoothstep(gw - 0.04, gw + 0.02, abs(g - 0.5));           // groove floor
+        float gLight = (1.0 - smoothstep(0.02, 0.07, abs(g - 0.5 - gw - 0.06))) * (1.0 - gDark);   // lit lower lip
+        float gShade = (1.0 - smoothstep(0.02, 0.07, abs(g - 0.5 + gw + 0.06))) * (1.0 - gDark);   // shaded upper lip
+        rc = mix(rc, base * mix(0.62, 0.5, deep), gDark * 0.9);
+        rc = mix(rc, vec3(0.92, 0.95, 0.97), gLight * 0.55);
+        rc = mix(rc, base * 0.8, gShade * 0.6);
+        // recessed channel down the middle of the face: walls, floor and a subtle cyan core that brightens with the card's energy
+        float cw = abs(dep - ol * 0.5), mrg = min(8.0, R.w * 0.16);
+        float ch = smoothstep(mrg - 1.0, mrg, v) * (1.0 - smoothstep(R.w - mrg, R.w - mrg + 1.0, v));
+        float hw = clamp(ol * 0.16, 1.6, 3.4);
+        float slot = (1.0 - smoothstep(hw - 0.35, hw + 0.2, cw)) * ch;
+        float wall = smoothstep(hw * 0.45, hw * 0.9, cw) * slot;
+        rc = mix(rc, vec3(0.24, 0.28, 0.32), slot * 0.92);
+        rc = mix(rc, vec3(0.55, 0.6, 0.64), wall * 0.65);
+        rc = mix(rc, vec3(0.9, 0.95, 0.98), (1.0 - smoothstep(0.1, 0.5, abs(cw - hw - 0.35))) * ch * 0.5);   // lit channel rim
         float scanBand = scanY >= 0.0 && scanY < 1.0 ? exp(-pow((v / R.w - scanY) * 6.0, 2.0)) : 0.0;
         float packets = pow(fract(v * 0.045 - uTime * 1.4), 6.0) + pow(fract(v * 0.07 + 0.37 - uTime * 2.1), 10.0) * 0.6;
-        float core = (1.0 - smoothstep(0.0, 1.6, cw)) * slot;
-        vec3 en = mix(uCyan, vec3(0.88, 0.98, 1.0), 0.45 + 0.4 * packets);
-        rc = mix(rc, en, clamp(core * (E * (0.45 + 0.55 * packets) + scanBand * 0.9), 0.0, 0.9));
-        rc += uTint * core * E * 0.12;
+        float core = (1.0 - smoothstep(0.0, hw * 0.55, cw)) * slot;
+        float Ec = max(E, 0.16);                                                       // subtle idle glow, stronger when active
+        vec3 en = mix(uCyan, vec3(0.88, 0.98, 1.0), 0.4 + 0.4 * packets);
+        rc = mix(rc, en, clamp(core * (Ec * (0.5 + 0.5 * packets) + scanBand * 0.9), 0.0, 0.92));
+        rc += uTint * slot * Ec * 0.1;
+        // ambient occlusion where the right face meets the front, and toward the sheet at its base
+        rc *= 1.0 - 0.14 * exp(-dep / 1.6);
+        rc *= 1.0 - 0.10 * smoothstep(R.w * 0.75, R.w, v);
         col = mix(col, rc, right);
       }
       float port = 1.0 - smoothstep(2.4, 3.2, de);   // connectors meeting a side face plug into a port
       if (port > 0.0) {
-        col = mix(col, vec3(0.32, 0.36, 0.40), port * 0.75);
+        col = mix(col, vec3(0.28, 0.32, 0.36), port * 0.75);
         col = mix(col, mix(uCyan, vec3(0.9, 0.98, 1.0), 0.5), port * clamp(eI * 0.8, 0.0, 0.8));
       }
-      col *= 1.0 - 0.10 * exp(-dep / 1.4) * right;
-      col = mix(col, vec3(0.48, 0.52, 0.56), (1.0 - smoothstep(0.0, max(1.1, uPx * 1.2), -dEnd)) * 0.55);
+      col = mix(col, vec3(0.42, 0.46, 0.5), (1.0 - smoothstep(0.0, max(1.1, uPx * 1.2), -dEnd)) * 0.6);   // crisp outer silhouette
       return vec4(col, cov);
     }`;
 
   // ---------------------------------------------------------------------------------------
-  // Extrusion depth: ~10 % of the card's smaller side (the approved ratio of process 06), with a
-  // floor tied to the diagram width so small cards stay legible, capped at 13 % of the card —
+  // Extrusion depth: ~19 % of the card's smaller side (about 1.9× the original pilot ratio), with a
+  // floor tied to the diagram width so small cards stay legible, capped at 25 % of the card —
   // then reduced until the faces clear every obstacle.
   function depthFor(w, h, diagramW) {
     const m = Math.min(w, h);
-    return Math.min(m * 0.13, Math.max(m * 0.0975, diagramW * 0.0065));
+    return Math.min(m * 0.25, Math.max(m * 0.185, diagramW * 0.0124));   // ~1.9× the original pilot depth
   }
   function segHitsRect(a, b, r) {
     const [x1, y1] = a, [x2, y2] = b;
