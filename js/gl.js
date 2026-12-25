@@ -410,8 +410,9 @@
     // D: spatial ripple field. Every source emits three wavefronts with different velocities
     // (the first matches the shockwave front); each decays with time and distance.
     // Returns the surface-normal perturbation; glow receives the light carried by the fronts.
+    float rCrest;   // narrow bright crest of every wavefront (filled by rippleField)
     vec2 rippleField(vec2 p, out float glow) {
-      vec2 dn = vec2(0.0); glow = 0.0;
+      vec2 dn = vec2(0.0); glow = 0.0; rCrest = 0.0;
       for (int k = 0; k < MAXR; k++) {
         if (k >= uRipCount) break;
         vec4 R = uRipRect[k], B = uRipB[k];
@@ -424,14 +425,15 @@
           float R0 = f == 0 ? 4.0 + 320.0 * (1.0 - pow(1.0 - clamp(age / 1.6, 0.0, 1.0), 3.0))
                             : (f == 1 ? 205.0 : 125.0) * age;
           R0 *= B.w;
-          float w = (f == 0 ? 5.0 : f == 1 ? 9.0 : 17.0) * B.w;
+          float w = (f == 0 ? 7.5 : f == 1 ? 13.5 : 25.0) * B.w;   // 1.5× thicker wavefronts
           float x = (s - R0) / w;
           if (abs(x) > 3.5) continue;
           float decay = B.z * exp(-age * (f == 2 ? 1.0 : 1.5)) * exp(-s / (280.0 * B.w)) * (f == 2 ? 0.65 : 1.0);
           if (!hasG) { g = sdRRGrad(p, R, B.x); hasG = true; }
           float env = exp(-x * x);
-          dn -= g * decay * env * (-2.0 * x * sin(x * 2.4) + 2.4 * cos(x * 2.4)) / w * 2.2;
-          glow += decay * env * (f == 0 ? 1.0 : 0.45);
+          dn -= g * decay * env * (-2.0 * x * sin(x * 2.4) + 2.4 * cos(x * 2.4)) / w * 3.3;   // 1.5× surface distortion
+          glow += decay * env * (f == 0 ? 1.0 : f == 1 ? 0.75 : 0.6);
+          rCrest += decay * exp(-pow((s - R0) / (1.4 * B.w), 2.0)) * (f == 0 ? 1.0 : f == 1 ? 0.8 : 0.65);   // keeps the three fronts distinguishable
         }
       }
       return dn;
@@ -620,7 +622,8 @@
       // ripple fronts: light carried by the wave + reflections of a soft studio light on its slopes
       vec3 Hs = normalize(normalize(vec3(0.25, -0.45, 1.0)) + V);
       col += vec3(0.86, 0.94, 1.0) * max(pow(max(dot(n, Hs), 0.0), 90.0) - pow(Hs.z, 90.0), 0.0) * 0.9 * inS;
-      col = mix(col, uTint, clamp(rg * 0.38 * inS, 0.0, 0.5)) + vec3(0.9, 0.97, 1.0) * rg * 0.05 * inS;
+      col = mix(col, uTint, clamp(rg * 0.5 * inS, 0.0, 0.52)) + vec3(0.9, 0.97, 1.0) * rg * 0.08 * inS;
+      col = mix(col, vec3(0.9, 0.985, 1.0), clamp(rCrest * 0.7 * inS, 0.0, 0.75));   // cyan-white crest lines
       // dynamic caustics: advected with the energy, occluded by the real geometry,
       // and banded along nearby card edges where the light rebounds
       float cw = rg * 0.5 + eI * exp(-de / 34.0) * 0.6;
@@ -683,6 +686,12 @@
         float dEnd;
         vec4 fc = c3Faces(p, NR(i), NB(i).x, NB(i).y, E, Fx.y, eI, de, dEnd);
         col *= 1.0 - (0.2 * exp(-max(dEnd, 0.0) / 3.0) + 0.07 * exp(-max(dEnd, 0.0) / 14.0)) * step(0.0, dEnd) * NB(i).z;   // contact shadow of the side faces
+        if (fc.a > 0.0) {   // dynamic reflections: ripple crests, the travelling energy and the lit card sweep across the faces
+          float refl = rCrest * 0.9 + rg * 0.35;
+          if (uPoint.w > 0.002) refl += uPoint.w * exp(-length(p - uPoint.xy) / 70.0) * 0.8;
+          for (int j = 0; j < 2; j++) if (uAreaB[j].z > 0.002) refl += uAreaB[j].z * exp(-max(sdRR(p, uArea[j], uAreaB[j].x), 0.0) / 40.0) * 0.35;
+          fc.rgb = mix(fc.rgb, vec3(0.9, 0.98, 1.0), clamp(refl, 0.0, 0.6));
+        }
         col = mix(col, fc.rgb, fc.a * NB(i).z);
       }
       col = mix(col, cardC, cm);
@@ -839,12 +848,16 @@
       // spatial shockwave: ice-white front, cyan wake, and a slower second front
       float alive = step(0.0, uT) * step(uT, uDur) * step(0.0, s);
       float R = 4.0 + 320.0 * (1.0 - pow(1.0 - t, 3.0));
-      float front = exp(-pow((s - R) / 1.5, 2.0));
-      float wake = exp(-pow((s - R + 8.0) / 7.0, 2.0)) * step(s, R);
-      float t2 = clamp((uT - 0.22) / uDur, 0.0, 1.0);
-      float R2 = 4.0 + 210.0 * (1.0 - pow(1.0 - t2, 3.0));
-      float front2 = exp(-pow((s - R2) / 1.4, 2.0)) * step(0.22, uT) * (1.0 - t2);
-      col = (hot * front * 1.7 + uCyan * wake * 0.3 + vec3(0.9, 0.95, 1.0) * front2 * 0.55) * pow(1.0 - t, 1.6) * alive;
+      float front = exp(-pow((s - R) / 2.25, 2.0));                                      // 1.5× thicker
+      float edge = exp(-pow((s - R - 1.0) / 0.9, 2.0));                                   // bright cyan-white leading edge
+      float wake = exp(-pow((s - R + 12.0) / 10.5, 2.0)) * step(s, R);
+      float trail = exp(-max(R - s, 0.0) / 34.0) * step(s, R) * smoothstep(0.0, 24.0, R - s + 24.0);   // smooth transparent energy trail
+      float t2 = clamp((uT - 0.22) / uDur, 0.0, 1.0), t3 = clamp((uT - 0.45) / uDur, 0.0, 1.0);
+      float R2 = 4.0 + 210.0 * (1.0 - pow(1.0 - t2, 3.0)), R3 = 4.0 + 135.0 * (1.0 - pow(1.0 - t3, 3.0));
+      float front2 = exp(-pow((s - R2) / 2.1, 2.0)) * step(0.22, uT) * (1.0 - t2);
+      float front3 = exp(-pow((s - R3) / 2.4, 2.0)) * step(0.45, uT) * (1.0 - t3);
+      col = (hot * front * 3.4 + vec3(0.95, 0.995, 1.0) * edge * 2.6 + uCyan * (wake * 0.55 + trail * 0.18)
+           + vec3(0.9, 0.97, 1.0) * front2 * 1.1 + mix(uCyan, hot, 0.5) * front3 * 0.8) * pow(1.0 - t, 1.6) * alive;
     #endif
       gl_FragColor = vec4(col, max(col.r, max(col.g, col.b)));
     }`;
@@ -879,7 +892,7 @@
       if (sh.z < 0.5 || sh.y >= 1.0) return vec2(0.0);
       float s = sdRR(p, rect, sh.x) / uFx, R = 4.0 + 320.0 * (1.0 - pow(1.0 - sh.y, 3.0)), x = (s - R) / 16.0;
       vec2 g = normalize(vec2(sdRR(p + vec2(0.5, 0.0), rect, sh.x) - sdRR(p - vec2(0.5, 0.0), rect, sh.x), sdRR(p + vec2(0.0, 0.5), rect, sh.x) - sdRR(p - vec2(0.0, 0.5), rect, sh.x)) + 1e-6);
-      vec2 off = g * (-2.0 * x * exp(-x * x)) * 7.0 * uFx * pow(1.0 - sh.y, 1.5) * m;
+      vec2 off = g * (-2.0 * x * exp(-x * x)) * 10.5 * uFx * pow(1.0 - sh.y, 1.5) * m;
       return vec2(off.x, -off.y) / uView.zw;
     }
     void main() {
@@ -898,7 +911,7 @@
         float x = (s - R) / 16.0;
         vec2 g = normalize(vec2(sdRR(p + vec2(0.5, 0.0), uShockRect, uShock.x) - sdRR(p - vec2(0.5, 0.0), uShockRect, uShock.x),
                                 sdRR(p + vec2(0.0, 0.5), uShockRect, uShock.x) - sdRR(p - vec2(0.0, 0.5), uShockRect, uShock.x)) + 1e-6);
-        vec2 off = g * (-2.0 * x * exp(-x * x)) * 7.0 * uFx * pow(1.0 - uShock.y, 1.5) * m;
+        vec2 off = g * (-2.0 * x * exp(-x * x)) * 10.5 * uFx * pow(1.0 - uShock.y, 1.5) * m;
         uv -= vec2(off.x, -off.y) / uView.zw;
       }
       vec4 S = texture2D(tS, uv);
@@ -906,6 +919,7 @@
       vec3 e = texture2D(tE, vUv).rgb
         + (texture2D(tB1, vUv).rgb * 0.55 + texture2D(tB2, vUv).rgb * 0.75 + texture2D(tB3, vUv).rgb * 0.9) * uBloom;
       e = (1.0 - exp(-e * 1.15)) * mix(1.0, m, uMaskE);
+      e *= mix(0.4, 1.0, m);   // over white card faces the energy stays a tint, so surfaces and text never wash out
       float a = clamp(max(e.r, max(e.g, e.b)), 0.0, 1.0);
       gl_FragColor = vec4(e, a) + S * (1.0 - a);
     }`;
@@ -953,9 +967,9 @@
       float size = 0.65 + 0.8 * hs;                                                                   // variable size
       float life = 0.35 + 0.65 * hl, age = fract(h11(seed * 7.7) + uTime / life);                     // variable lifetime
       float lifeEnv = smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.72, 1.0, age));
-      float w = max((fam < 0.5 ? 1.25 : fam < 1.5 ? 1.0 : 0.8) * size * (1.0 - aS * 0.65) * uFx, uPx * 0.9);
+      float w = max((fam < 0.5 ? 1.25 : fam < 1.5 ? 1.0 : 0.8) * 1.25 * size * (1.0 - aS * 0.65) * uFx, uPx * 1.0);
       vec2 pos = p + nrm * (off + aSide * w);
-      vA = vis * pow(1.0 - aS, 1.5) * uI * (fam < 0.5 ? 1.1 : fam < 1.5 ? 1.35 : 1.6) * mix(0.35, 1.0, lifeEnv) * (0.7 + 0.45 * size);
+      vA = vis * pow(1.0 - aS, 1.5) * uI * (fam < 0.5 ? 1.1 : fam < 1.5 ? 1.35 : 1.6) * mix(0.35, 1.0, lifeEnv) * (0.7 + 0.45 * size) * 1.6;
       vSide = aSide; vFam = fam;
       gl_Position = projectionMatrix * viewMatrix * vec4(pos.x, -pos.y, 10.0, 1.0);
     }`;
@@ -983,7 +997,7 @@
       vec2 t = normalize(spiral(min(tau + 0.01, 0.999), seed, side) - p + 1e-5), nrm = vec2(-t.y, t.x);
       float w = max(1.0 * (1.0 - aS * 0.65) * uFx, uPx * 0.9);
       vec2 pos = p + nrm * aSide * w;
-      vA = vis * pow(1.0 - aS, 1.4) * uLvl * smoothstep(0.0, 0.2, tau0) * (0.7 + 1.1 * tau0);
+      vA = vis * pow(1.0 - aS, 1.4) * uLvl * smoothstep(0.0, 0.2, tau0) * (0.7 + 1.1 * tau0) * 1.4;
       vSide = aSide; vFam = 1.0;
       gl_Position = projectionMatrix * viewMatrix * vec4(pos.x, -pos.y, 10.0, 1.0);
     }`;
@@ -1009,11 +1023,11 @@
       vec3 ice = vec3(0.88, 0.98, 1.0), col;
       if (uKind < 0.5) {
         float env = smoothstep(0.0, 0.12, uT) * exp(-max(uT - 0.12, 0.0) * 3.0);
-        float core = exp(-pow(r / 6.0, 2.0)) * 3.0 + exp(-r / 18.0) * 0.6;
+        float core = exp(-pow(r / 7.0, 2.0)) * 4.6 + exp(-r / 22.0) * 0.9;
         float streak = exp(-pow(d.y / 1.1, 2.0)) * exp(-abs(d.x) / 70.0);   // anamorphic silver streak
         float R = 8.0 + 95.0 * (1.0 - exp(-uT * 2.6));
-        float ring = exp(-pow((r - R) / 2.2, 2.0)) * exp(-uT * 2.2) * smoothstep(0.0, 0.1, uT) * 1.5;
-        col = (mix(uCyan, ice, 0.7) * core + vec3(0.92, 0.96, 1.0) * streak * 0.75) * env + mix(uCyan, ice, 0.4) * ring * 0.8;
+        float ring = exp(-pow((r - R) / 3.0, 2.0)) * exp(-uT * 2.0) * smoothstep(0.0, 0.1, uT) * 2.3;
+        col = (mix(uCyan, ice, 0.7) * core + vec3(0.92, 0.96, 1.0) * streak * 1.15) * env + mix(uCyan, ice, 0.4) * ring * 0.9;
       } else {
         float l = uLvl, pulse = 0.85 + 0.15 * sin(uTime * 14.0);
         float core = exp(-pow(r / (3.0 + 5.0 * l), 2.0)) * 2.4 * l * pulse + exp(-r / (10.0 + 14.0 * l)) * 0.4 * l;
@@ -1350,7 +1364,7 @@
     const compU = {
       tS: { value: rtS.texture }, tE: { value: rtE.texture },
       tB1: { value: bloomRT[1].texture }, tB2: { value: bloomRT[3].texture }, tB3: { value: bloomRT[5].texture },
-      uBloom: { value: 1.2 }, uPx: { value: 1 }, uEnergy: { value: 0 }, uView: { value: new THREE.Vector4() },
+      uBloom: { value: MODE.id === 4 ? 2.16 : 1.2 }, uPx: { value: 1 }, uEnergy: { value: 0 }, uView: { value: new THREE.Vector4() },   // D: 1.8× selective bloom
       tNode: geo.tNode, uNodeCount: geo.uNodeCount,
       uShockRect: { value: new THREE.Vector4() }, uShock: { value: new THREE.Vector3(10, 1, MODE.id >= 3 ? 1 : 0) },
       uShockRect2: { value: new THREE.Vector4() }, uShock2: { value: new THREE.Vector3(10, 1, MODE.id === 4 ? 1 : 0) },
