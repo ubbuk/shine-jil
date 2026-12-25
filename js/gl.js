@@ -37,9 +37,6 @@
     c: { id: 3, name: 'Эзэлхүүн гэрэл', key: [-0.6, -0.75, 0.55], lightZ: 26, actDur: 1.6 },
     d: { id: 4, name: 'Кино урсгал', key: [-0.45, -0.62, 0.8], lightZ: 12, actDur: 1.6, pace: 0.405, travelPace: 0.675, flowK: 2 }   // dwell −70 %, transfer 2× faster
   };
-  // Mode D 3D cards: which cards are drawn as oblique cuboids, and the extrusion (svg units, up-right).
-  // Pilot on process 06; adding ids here rolls the design out to more cards.
-  const CUBE = { ids: ['s6'], offset: [15, -15] };
   // Mode D cinematic timeline (seconds, relative to the event that starts each stage)
   const CINE = { build: 1.2, shockDelay: 0.05, shockDur: 1.6, scanDelay: 0.3, scanDur: 1.1, flareDur: 1.4, drain: 0.6, ext: 40,
     compDelay: 0.6, compHold: 1.5, compSweep: 1.5, compStay: 0.6, compFade: 1.3 };   // completion sequence at the last step
@@ -258,7 +255,6 @@
     uniform vec4 uRipB[MAXR];   //    radius, age (s), amplitude, spatial scale
     uniform int uRipCount;
     uniform vec2 uFlow;         // D: direction of the energy currently travelling
-    uniform vec2 uCubeO;        // D: oblique extrusion of 3D cards (svg units; up-right), cards flagged by uNodeB.y
     varying vec2 vP;
 
     float hT(vec2 p) { vec2 uv = (p - uDom.xy) / uDom.zw; if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 0.0; return texture2D(tH, uv).r; }
@@ -343,110 +339,12 @@
       return dn;
     }
 
-    // D: 3D cards. The card outline is swept along one oblique offset (uCubeO): marching from p back
-    // along the offset to the outline finds the visible side surface, and the outline normal at the
-    // hit point says which face it is (top, right, or the rounded corner between them). The front
-    // face stays exactly where it was; nothing is rotated or moved.
-    float lineD(float y, float a, float b, float x) {   // trace lane a → b with a 45° jog starting at x = 5
-      float j = abs(b - a), yl = x < 5.0 ? a : (x < 5.0 + j ? a + sign(b - a) * (x - 5.0) : b);
-      return abs(y - yl) * (x >= 5.0 && x < 5.0 + j ? 0.7071 : 1.0);
-    }
-    vec4 cubeFace(vec2 p, vec4 R, float rad, vec4 Fx, float ci, float eI, float de, out float dEnd) {
-      vec2 o = uCubeO; float ol = length(o);
-      dEnd = 1e5;
-      if (p.x < R.x - 2.0 || p.x > R.x + R.z + o.x + 8.0 || p.y < R.y + o.y - 8.0 || p.y > R.y + R.w + 2.0) return vec4(0.0);
-      float d = sdRR(p, R, rad);
-      if (d <= 0.0) return vec4(0.0);
-      float t = 0.0;
-      for (int k = 0; k < 12; k++) {
-        d = sdRR(p - o * t, R, rad);
-        if (d < 0.01 || t >= 1.0) break;
-        t = min(1.0, t + d / ol);
-      }
-      // signed distance to the swept solid: inside when the outline is reached before the back edge
-      // (distance then measured to that back edge), otherwise the remaining distance past it
-      dEnd = d < 0.01 ? -(1.0 - t) * ol * 0.7071 : d;
-      float cov = clamp(0.5 - dEnd / uPx, 0.0, 1.0);
-      if (cov <= 0.0) return vec4(0.0);
-      vec2 q = p - o * t, n = sdRRGrad(q, R, rad);
-      float dep = t * ol;                            // depth from the front edge (0 .. ol)
-      float top = clamp(-n.y, 0.0, 1.0), right = clamp(n.x, 0.0, 1.0);
-      // satin silver lit from the upper left; the right face falls into shade
-      vec3 L3 = normalize(vec3(-0.45, -0.85, 0.38));
-      float lam = 0.42 + 0.58 * max(dot(normalize(vec3(n, 0.18)), L3), 0.0);
-      // lit silver top; the right face darkens slightly toward the back
-      vec3 base = mix(vec3(0.60, 0.64, 0.675) * (1.0 - 0.10 * t), vec3(0.905, 0.922, 0.938), top) * (0.9 + 0.1 * lam);
-      vec3 col = base;
-      // ---- top face: fine geometric micro-pattern + engraved circuit traces (static) ----
-      if (top > 0.01) {
-        float u = q.x - R.x;
-        float dia = abs(fract((u + dep) / 4.0) - 0.5) + abs(fract((u - dep) / 4.0) - 0.5);
-        float micro = 1.0 - smoothstep(0.04, 0.12, abs(dia - 0.5));
-        vec3 tc = base * (1.0 - 0.035 * micro);
-        float tr = 1e3, via = 1e3;
-        for (int L = 0; L < 2; L++) {   // two continuous traces hopping between depth lanes
-          float cell = floor(u / 14.0), x = u - cell * 14.0, sh = float(L) * 7.3;
-          float a = 4.0 + floor(hash12(vec2(cell, sh)) * 3.0) * 5.0, b = 4.0 + floor(hash12(vec2(cell + 1.0, sh)) * 3.0) * 5.0;
-          if (L == 1) { a = ol - a + 2.0; b = ol - b + 2.0; }
-          tr = min(tr, lineD(dep, a, b, x));
-          if (hash12(vec2(cell, sh + 3.1)) > 0.55) via = min(via, length(vec2(x - 1.2, dep - a)));
-        }
-        float groove = 1.0 - smoothstep(0.35, 0.75, tr);
-        float lip = (1.0 - smoothstep(0.75, 1.15, tr)) * (1.0 - groove);
-        float ring = 1.0 - smoothstep(0.25, 0.55, abs(via - 1.1));
-        tc = mix(tc, base * 0.78, groove * 0.85);
-        tc = mix(tc, vec3(1.0), lip * 0.35);
-        tc = mix(tc, base * 0.7, ring * 0.8);
-        // soft reflection across the face, a bright bevel at the front edge and a thin back edge
-        tc += vec3(0.05) * exp(-pow((dep / ol - 0.35) * 3.0, 2.0)) * (0.6 + 0.4 * sin(u * 0.02 + 1.3));
-        tc = mix(tc, vec3(0.99), exp(-dep / 0.9) * 0.55);
-        tc = mix(tc, base * 0.8, smoothstep(ol - 1.2, ol, dep) * 0.5);
-        col = mix(col, tc, top);
-      }
-      // ---- right face: parallel industrial grooves + recessed energy channel ----
-      if (right > 0.01) {
-        float v = q.y - R.y;
-        vec3 rc = base;
-        float g = abs(fract(v / 5.0) - 0.5) * 5.0;
-        rc = mix(rc, base * 0.8, (1.0 - smoothstep(0.3, 0.7, g)) * 0.7);
-        rc = mix(rc, base * 1.12, (1.0 - smoothstep(0.7, 1.1, g)) * smoothstep(0.3, 0.7, g) * 0.4);
-        // recessed channel down the middle of the face
-        float cw = abs(dep - ol * 0.5), ch = step(9.0, v) * step(v, R.w - 9.0);
-        float slot = (1.0 - smoothstep(2.0, 2.6, cw)) * ch;
-        float wall = smoothstep(1.2, 2.2, cw) * slot;
-        rc = mix(rc, vec3(0.30, 0.34, 0.37), slot * 0.9);
-        rc = mix(rc, vec3(0.62, 0.66, 0.70), wall * 0.6);
-        // the card's own Mode D energy flows in the channel
-        float E = max(Fx.x * 0.75, Fx.z);
-        if (uBuild.z > 0.001 && abs(ci - uBuild.w) < 0.5) E = max(E, uBuild.z);
-        float scanBand = Fx.y >= 0.0 && Fx.y < 1.0 ? exp(-pow((v / R.w - Fx.y) * 6.0, 2.0)) : 0.0;
-        float packets = pow(fract(v * 0.045 - uTime * 1.4), 6.0) + pow(fract(v * 0.07 + 0.37 - uTime * 2.1), 10.0) * 0.6;
-        float core = (1.0 - smoothstep(0.0, 1.6, cw)) * slot;
-        vec3 en = mix(uCyan, vec3(0.88, 0.98, 1.0), 0.45 + 0.4 * packets);
-        rc = mix(rc, en, clamp(core * (E * (0.45 + 0.55 * packets) + scanBand * 0.9), 0.0, 0.9));
-        rc += uTint * core * E * 0.12;
-        col = mix(col, rc, right);
-      }
-      // sockets: where a connector meets the card over a side face it plugs into a recessed port
-      float port = 1.0 - smoothstep(2.4, 3.2, de);
-      if (port > 0.0) {
-        col = mix(col, vec3(0.32, 0.36, 0.40), port * 0.75);
-        col = mix(col, mix(uCyan, vec3(0.9, 0.98, 1.0), 0.5), port * clamp(eI * 0.8, 0.0, 0.8));
-      }
-      // ambient occlusion where the side faces meet the front face, and a fine outline on the outer silhouette
-      col *= 1.0 - 0.10 * exp(-dep / 1.4) * right;
-      col = mix(col, vec3(0.48, 0.52, 0.56), (1.0 - smoothstep(0.0, max(1.1, uPx * 1.2), -dEnd)) * 0.55);
-      return vec4(col, cov);
-    }
+    ${PV.cards3d ? PV.cards3d.GLSL : ""}
 
     // D: card bodies are drawn here, beneath the SVG text, with the exact original fills
     // (3D cards: a light silver-gray front with a faint brushed finish)
     vec3 cardFill(vec4 R, vec4 B, vec3 under, vec2 p) {
-      if (B.y > 0.5) {
-        vec3 c = mix(vec3(0.958, 0.966, 0.974), vec3(0.895, 0.91, 0.925), clamp((p.y - R.y) / R.w, 0.0, 1.0));
-        c += (noise(vec2(p.x * 0.06, p.y * 2.5)) - 0.5) * 0.012;
-        return c + vec3(0.025) * exp(-pow(((p.x - R.x) / R.z - (p.y - R.y) / R.w * 0.6 - 0.25) * 3.0, 2.0));
-      }
+      if (B.y > 0.5) return c3Front(R, p);   // 3D card (shared renderer, js/cards3d.js)
       if (B.w > 0.5) return mix(vec3(1.0), vec3(240.0, 243.0, 246.0) / 255.0, clamp((p.y - R.y) / R.w, 0.0, 1.0));
       return mix(under, vec3(1.0), 0.78);
     }
@@ -676,8 +574,11 @@
       for (int i = 0; i < MAXN; i++) {
         if (i >= uNodeCount) break;
         if (uNodeB[i].y < 0.5 || uNodeB[i].z < 0.01) continue;
+        vec4 Fx = uNodeFx[i];
+        float E = max(Fx.x * 0.75, Fx.z);
+        if (uBuild.z > 0.001 && abs(float(i) - uBuild.w) < 0.5) E = max(E, uBuild.z);
         float dEnd;
-        vec4 fc = cubeFace(p, uNode[i], uNodeB[i].x, uNodeFx[i], float(i), eI, de, dEnd);
+        vec4 fc = c3Faces(p, uNode[i], uNodeB[i].x, uNodeB[i].y, E, Fx.y, eI, de, dEnd);
         col *= 1.0 - 0.12 * exp(-max(dEnd, 0.0) / 2.5) * step(0.0, dEnd) * uNodeB[i].z;
         col = mix(col, fc.rgb, fc.a * uNodeB[i].z);
       }
@@ -1081,10 +982,19 @@
       uSeg: { value: v4s(MAXS) }, uSegB: { value: v4s(MAXS) }, uSegCount: { value: 0 },
       uSheet: { value: new THREE.Vector4(16, 10, W - 32, H - 20) }, uSheetA: { value: 0 }
     };
+    // 3D cards (Mode D): one depth per card from the shared layout, clear of other cards, edge labels,
+    // the title/header block and every connector that does not attach to the card
+    const cubeK = MODE.id === 4 && PV.cards3d ? PV.cards3d.layout(
+      nodeIds.map(id => ({ id, x: nodes[id].x, y: nodes[id].y, w: nodes[id].w, h: nodes[id].h })),
+      { diagramW: W, obstacles: (C.labels || []).concat([{ x: 0, y: 0, w: W, h: 186 }]),
+        segments: Object.values(edges).flatMap(e => {
+          const n = Math.max(2, Math.ceil(e.len / 6)), pts = Array.from({ length: n + 1 }, (_, i) => e.at(i / n));
+          return pts.slice(1).map((b, i) => ({ a: pts[i], b, from: e.from, to: e.to }));
+        }) }) : {};
     nodeIds.forEach((id, i) => {
       const n = nodes[id];
       geo.uNode.value[i].set(n.x, n.y, n.w, n.h);
-      geo.uNodeB.value[i].set(n.r, MODE.id === 4 && CUBE.ids.includes(id) ? 1 : 0, 0, n.kind === 'step' ? 1 : 0);
+      geo.uNodeB.value[i].set(n.r, MODE.id === 4 ? cubeK[id] || 0 : 0, 0, n.kind === 'step' ? 1 : 0);   // y: 3D card depth (0 = flat)
     });
     const edgeList = Object.entries(edges).slice(0, MAXE);
     // connector paths → simplified polyline segments with arc length
@@ -1147,7 +1057,7 @@
       uActDur: { value: MODE.actDur }, uCyan: { value: CYAN }, uTint: { value: TINT },
       uNodeFx: { value: v4s(MAXN).map(v => v.set(0, -1, 0, 0)) }, uBuild: { value: new THREE.Vector4() }, uShockT: { value: -1 },
       uLaneOn: { value: new Array(MAXL).fill(0) },
-      uRipRect: { value: v4s(10) }, uRipB: { value: v4s(10) }, uRipCount: { value: 0 }, uFlow: { value: new THREE.Vector2(1, 0) }, uCubeO: { value: new THREE.Vector2(...CUBE.offset) }
+      uRipRect: { value: v4s(10) }, uRipB: { value: v4s(10) }, uRipCount: { value: 0 }, uFlow: { value: new THREE.Vector2(1, 0) }
     }, geo);
     const pad = 2000;
     const surface = new THREE.Mesh(new THREE.PlaneGeometry(W + pad * 2, H + pad * 2),
@@ -1681,7 +1591,8 @@
       state: () => cine && { build: cine.build && +cine.build.lvl.toFixed(2), flow: cine.flow && { edge: cine.flow.x.id, head: +cine.streamU.uHead.value.toFixed(1), tail: +cine.streamU.uTail.value.toFixed(1), I: +cine.streamU.uI.value.toFixed(2) },
         stream: cine.stream.visible, flare: cine.flare.m.visible, shock: surfU.uShockT.value, scan: act && +(surfU.uNodeFx.value[act.idx].y).toFixed(2),
         ripples: surfU.uRipCount.value, pulses: nodeIds.filter((id, i) => surfU.uNodeFx.value[i].z > 0.05), dst: cine.dstCore.m.visible, comp: cine.comp && +cine.comp.t.toFixed(2) },
-      relations: () => cine && cine.rel
+      relations: () => cine && cine.rel,
+      cubeDepths: () => Object.fromEntries(nodeIds.map((id, i) => [id, geo.uNodeB.value[i].y]))
     };
   }
 

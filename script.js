@@ -48,6 +48,7 @@
       if (gl) { gl.detach(); gl = null; }
       if (m !== 'off') gl = PV.gl.attach(hub, m);
       const cur = gl ? gl.mode : 'off';
+      if (PV.cards3d) PV.cards3d.active = cur === 'd' && PV.cards3d.supported();   // detail diagrams follow Mode D's 3D cards
       Object.keys(glBtns).forEach(k => glBtns[k].classList.toggle('is-on', k === cur));
       const q = new URLSearchParams(location.search);
       q.set('gl', cur);
@@ -375,7 +376,7 @@
     window.addEventListener('hashchange', routeFromHash);
     if (location.hash.length > 1) setTimeout(routeFromHash, 60);
 
-    return { open: (pageId) => open(groupOf(pageId), pageId), close, showSources, hub, fx, get gl() { return gl; }, setGlMode, setSpeed };
+    return { open: (pageId) => open(groupOf(pageId), pageId), close, showSources, hub, fx, get gl() { return gl; }, get detail() { return cur && cur.viz; }, setGlMode, setSpeed };
   }
 
   PV.mount = mount;

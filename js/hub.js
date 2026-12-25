@@ -736,6 +736,7 @@
           width: D.width, height: D.height, sheet,
           lanes: D.lanes.map(l => ({ id: l.id, label: l.label, x: 30, y: l.y, w: D.width - 60, h: l.h, r: 10 })),
           groups: opts.groups,
+          labels: D.edges.filter(e => e.label).map(e => ({ x: e.label.x, y: e.label.y, w: e.label.w, h: e.label.h })),
           nodes: Object.fromEntries(nodes.map(n => [n.id, { x: n.data.x, y: n.data.y, w: n.data.w, h: n.data.h, r: n.data.kind === 'step' ? 10 : 8, kind: n.data.kind, lane: n.data.lane, data: n.data, inner: n.inner, fo: n.inner.querySelector('foreignObject') }])),
           edges: Object.fromEntries(edges.map(e => [e.id, { at: e.s.at, len: e.s.len, from: e.data.from, to: e.data.to, kind: e.data.kind, base: e.base }]))
         };

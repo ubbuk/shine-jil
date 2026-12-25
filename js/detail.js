@@ -111,7 +111,7 @@
     ['bg', 'scan', 'chrome', 'lanes', 'edges', 'nodes', 'labels', 'fx', 'particles'].forEach(k => { L[k] = svgEl('g', { class: 'dv-layer dv-layer--' + k }, svg); });
 
     // ---------- sheet & original scan (for side-by-side verification) ----------
-    svgEl('rect', { x: -3000, y: -3000, width: W + 6000, height: H + 6000, fill: `url(#${p}grid)`, opacity: 0.5 }, L.bg);
+    svgEl('rect', { class: 'dv-grid-bg', x: -3000, y: -3000, width: W + 6000, height: H + 6000, fill: `url(#${p}grid)`, opacity: 0.5 }, L.bg);
     const sheet = svgEl('rect', { class: 'dv-sheet', x: 22, y: 60, width: W - 150, height: H - 80, rx: 22 }, L.bg);
     const scan = svgEl('image', { href: `assets/source/page-${String(P.page).padStart(2, '0')}.jpg`, x: 0, y: 0, width: SCAN_W, height: SCAN_H, preserveAspectRatio: 'none', opacity: 0 }, L.scan);
 
@@ -426,6 +426,27 @@
       starts.forEach((s, i) => { inflight++; later(i * 0.5, () => { inflight--; arrive(s); }); });
     }
 
+    // ---------- 3D cards (shared renderer, Mode D) ----------
+    // Process, predefined-process and terminator boxes become the approved oblique cuboids;
+    // other shapes stay as drawn. Depth per card comes from the shared layout, clear of other
+    // shapes, edge labels, header rows and connectors that do not attach to the card.
+    let cards3d = null;
+    if (PV.cards3d && PV.cards3d.active) {
+      const elig = nodes.filter(n => n.shape && (n.type === 'proc' || n.type === 'pre' || n.type === 'term'));
+      const segments = edges.filter(e => !e.ghost).flatMap(e => e.pts.slice(1).map((b, i) => ({ a: e.pts[i], b, from: e.from, to: e.to, edgeG: e.g })));
+      const box = n => ({ x: n.b.x, y: n.b.y, w: n.b.w, h: n.b.h });
+      const obstacles = nodes.filter(n => !elig.includes(n)).map(box)
+        .concat(edges.filter(e => e.label).map(e => { const bb = e.label.getBBox(); return { x: bb.x - 2, y: bb.y - 2, w: bb.width + 4, h: bb.height + 4 }; }))
+        .concat([{ x: 0, y: 0, w: W, h: 322 }], P.vlanes || P.kind === 'table' ? [{ x: 68, y: 330, w: 2024, h: 58 }] : []);
+      const ks = PV.cards3d.layout(elig.map(n => Object.assign({ id: n.id }, box(n))), { diagramW: W, obstacles, segments });
+      const cards = elig.filter(n => ks[n.id] > 0).map(n => Object.assign(box(n), { id: n.id, r: n.type === 'term' ? Math.min(n.b.h / 2, 24) : 3, k: ks[n.id], inner: n.inner, g: n.g }));
+      const bg = Array.from(svg.querySelectorAll('.dv-sheet, .dv-header__band, .dv-lanes__frame, .dv-lanes__col, .dv-lane__band')).map(el => ({
+        el, x: +el.getAttribute('x'), y: +el.getAttribute('y'), w: +el.getAttribute('width'), h: +el.getAttribute('height'), r: +(el.getAttribute('rx') || 0),
+        lane: el.classList.contains('dv-lane__band') ? el.closest('.dv-lane') : null }));
+      cards3d = PV.cards3d.attachDetail(host, svg, { cards, bg, segments, gridAlpha: 0.5 });
+      if (cards3d) cards3d.depths = ks;
+    }
+
     // ---------- lifecycle ----------
     function intro() {
       if (motion.reduced) {
@@ -475,8 +496,10 @@
       isCompare: () => state.compare,
       fit: () => cam.fit(),
       zoomBy: f => cam.zoomBy(f),
+      cards3d: () => cards3d,
       destroy() {
         state.alive = false;
+        if (cards3d) cards3d.detach();
         motion.listeners.delete(onMotion);
         anims.forEach(t => t.kill());
         anims.clear();
