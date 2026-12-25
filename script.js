@@ -326,8 +326,8 @@
       const left = U.htmlEl('div', 'src-left', null, body);
       const viewer = U.htmlEl('div', 'src-viewer', null, body);
 
-      U.htmlEl('h3', null, 'Албан ёсны хуудсууд', left);
       const cards = U.htmlEl('div', 'src-cards', null, left);
+      cards.hidden = true;   // not shown: the cards only drive which scan the viewer displays
       const entries = [['order', 'Тушаал', SOURCES.order], ['unified', 'Хавсралт №1', SOURCES.unified], ['cover', 'Хавсралт №2 · нүүр', SOURCES.cover]];
       entries.forEach(([key, kicker, s]) => {
         const c = U.htmlEl('button', 'src-card', null, cards);
