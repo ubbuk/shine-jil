@@ -1,0 +1,30 @@
+/* WebGL rendering modes (isolated; remove this file + js/gl.js to revert, or use ?gl=off). */
+.gl-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 0; }
+
+/* All SVG/HTML content (cards, connectors, text) stays above the WebGL layer. */
+.pv--gl .pv-svg { position: relative; z-index: 1; }
+
+/* The sheet and grid are redrawn by WebGL at identical X/Y as part of the 3D surface. */
+.pv--gl .pv-layer--bg { visibility: hidden; }
+
+/* The WebGL modes replace the 2D canvas effects; the original keeps them. */
+.pv--gl .fx-canvas, .pv--gl .fx-proj, .pv--gl .fx-refract { display: none; }
+
+/* Mode D: card bodies are drawn by WebGL (same fills) beneath the SVG text so light can cross them;
+   the SVG token / particles are replaced by the GPU particle stream. Borders, accents and text stay SVG. */
+.pv[data-gl="d"] .pv-node__card { fill: transparent; filter: none; }
+.pv[data-gl="d"] .pv-lane__band { fill: transparent !important; }
+.pv[data-gl="d"] .pv-token, .pv[data-gl="d"] .pv-particle,
+.pv[data-gl="d"] .pv-edge__hot, .pv[data-gl="d"] .pv-edge__flow { display: none; }
+
+/* Playback speed: one compact toolbar button with a small menu above it. */
+.pv-speed { position: relative; display: flex; }
+.pv-btn.pv-speed__btn { width: auto; min-width: 44px; padding: 0 8px; font: 700 12px/1 var(--font); }
+.pv-speed__menu { position: absolute; bottom: calc(100% + 10px); left: 50%; transform: translateX(-50%);
+  display: flex; flex-direction: column; gap: 2px; padding: 5px; background: rgba(255, 255, 255, 0.96); border: 1px solid var(--glass-edge);
+  border-radius: 10px; box-shadow: var(--shadow); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
+.pv-speed__menu .pv-btn { width: 56px; height: 30px; font: 700 12px/1 var(--font); }
+
+/* Mode switcher inside the existing toolbar. */
+.gl-modes { display: flex; gap: 0; }
+.pv-btn.gl-mode { width: auto; min-width: 28px; padding: 0 7px; font: 700 12px/1 var(--font); letter-spacing: .3px; }

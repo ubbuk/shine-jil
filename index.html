@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="mn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Нэгдсэн процессын зураглал</title>
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="css/detail.css">
+  <link rel="stylesheet" href="css/fx.css">
+  <link rel="stylesheet" href="css/gl.css">
+</head>
+<body>
+  <main id="app" aria-label="Үйл ажиллагааны процессын зураглал"></main>
+
+  <!-- Animation engine (local copies) -->
+  <script src="assets/vendor/gsap.min.js"></script>
+  <script src="assets/vendor/MotionPathPlugin.min.js"></script>
+  <script src="assets/vendor/three.min.js"></script>
+
+  <!-- Transcribed PDF content -->
+  <script src="data/registry.js"></script>
+  <script src="data/page37.js"></script>
+  <script src="data/pages-a.js"></script>
+  <script src="data/pages-b.js"></script>
+  <script src="data/pages-c.js"></script>
+  <script src="data/pages-d.js"></script>
+  <script src="data/pages-e.js"></script>
+  <script src="data/pages-f.js"></script>
+  <script src="data/pages-g.js"></script>
+  <script src="data/pages-h.js"></script>
+  <script src="data/pages-i.js"></script>
+
+  <!-- Renderers + app -->
+  <script src="js/util.js"></script>
+  <script src="js/hub.js"></script>
+  <script src="js/detail.js"></script>
+  <script src="js/fx.js"></script>
+  <script src="js/gl.js"></script>
+  <script src="script.js"></script>
+  <script>window.app = ProcessViz.mount(document.getElementById('app'));</script>
+</body>
+</html>
