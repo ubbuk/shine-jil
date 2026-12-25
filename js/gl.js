@@ -38,7 +38,43 @@
     d: { id: 4, name: 'Кино урсгал', key: [-0.45, -0.62, 0.8], lightZ: 12, actDur: 1.6, pace: 1.35 }
   };
   // Mode D cinematic timeline (seconds, relative to the event that starts each stage)
-  const CINE = { build: 1.2, shockDelay: 0.15, shockDur: 1.6, scanDelay: 0.55, scanDur: 1.1, flareDur: 1.4, drain: 0.6, ext: 40 };
+  const CINE = { build: 1.2, shockDelay: 0.15, shockDur: 1.6, scanDelay: 0.55, scanDur: 1.1, flareDur: 1.4, drain: 0.6, ext: 40,
+    compDelay: 1.35, compHold: 1.5, compSweep: 1.5, compStay: 0.6, compFade: 1.3 };   // completion sequence at the last step
+
+  /*
+   * D: which management / support blocks relate to each process step — derived only from the document:
+   *   1. the step and the block open the same detailed department diagram (PROCESS_GROUPS), or
+   *   2. a unit printed in the step's footer is the first word of a component of the block's title
+   *      (title split at 'ба'), e.g. footer 'Санхүү' → 'Санхүү ба хууль';
+   *   3. a footer unit names a whole lane in its printed label (e.g. 'Удирдлага') → that lane's blocks, softer;
+   *   4. a lane printed as taking part in every stage ('Бүх шатанд оролцох …') → its blocks, faint.
+   */
+  function deriveRelations(nodes, lanes, groups) {
+    const lc = t => String(t || '').toLowerCase().trim();
+    const parts = t => lc(t).split(/\s*(?:•|,|\sба\s)\s*/).map(x => x.trim()).filter(Boolean);
+    const first = t => t.split(/\s+/)[0];
+    const matches = (unit, comp) => !/\s/.test(unit) && unit.length >= 5 && first(comp).startsWith(unit);
+    const ids = Object.keys(nodes), out = {};
+    ids.filter(id => nodes[id].kind === 'step').forEach(sid => {
+      const S = nodes[sid].data, units = parts(S.footer), rel = {};
+      const add = (id, w, basis) => { if (!rel[id] || rel[id].w < w) rel[id] = { w, basis }; };
+      ids.filter(id => nodes[id].kind === 'info').forEach(nid => {
+        const N = nodes[nid].data;
+        const shared = ((groups[sid] || {}).pages || []).filter(p => ((groups[nid] || {}).pages || []).includes(p));
+        if (shared.length) add(nid, 1, 'shared diagram ' + shared.join(','));
+        const u = units.find(un => parts(N.title).some(c => matches(un, c)));
+        if (u) add(nid, 1, 'footer “' + u + '”');
+      });
+      lanes.forEach(L => {
+        const inLane = ids.filter(id => nodes[id].lane === L.id && nodes[id].kind === 'info');
+        const u = units.find(un => parts(L.label).some(c => matches(un, c)));
+        if (u) inLane.forEach(id => add(id, 0.55, 'lane “' + u + '”'));
+        if (/бүх шат/.test(lc(L.label))) inLane.forEach(id => add(id, 0.4, 'lane: every stage'));
+      });
+      out[sid] = rel;
+    });
+    return out;
+  }
 
   function supported() {
     if (!THREE) return false;
@@ -214,6 +250,11 @@
     uniform vec4 uBuild;        // D: exit point xy, build level, source card index
     uniform float uShockT;      // D: seconds since the shockwave started (-1 none)
     uniform float uLaneOn[MAXL];// D: active-lane tint (drawn here instead of the SVG band, so it stays off the cards)
+    #define MAXR 6
+    uniform vec4 uRipRect[MAXR];// D: ripple sources (card rects) ...
+    uniform vec4 uRipB[MAXR];   //    radius, age (s), amplitude, spatial scale
+    uniform int uRipCount;
+    uniform vec2 uFlow;         // D: direction of the energy currently travelling
     varying vec2 vP;
 
     float hT(vec2 p) { vec2 uv = (p - uDom.xy) / uDom.zw; if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return 0.0; return texture2D(tH, uv).r; }
@@ -268,6 +309,36 @@
       return clamp(pow(abs(c), 8.0), 0.0, 1.0);
     }
 
+    // D: spatial ripple field. Every source emits three wavefronts with different velocities
+    // (the first matches the shockwave front); each decays with time and distance.
+    // Returns the surface-normal perturbation; glow receives the light carried by the fronts.
+    vec2 rippleField(vec2 p, out float glow) {
+      vec2 dn = vec2(0.0); glow = 0.0;
+      for (int k = 0; k < MAXR; k++) {
+        if (k >= uRipCount) break;
+        vec4 R = uRipRect[k], B = uRipB[k];
+        float s = sdRR(p, R, B.x);
+        if (s < 0.0 || B.y <= 0.0) continue;
+        vec2 g = vec2(0.0); bool hasG = false;
+        for (int f = 0; f < 3; f++) {
+          float age = B.y - float(f) * 0.14;
+          if (age <= 0.0) continue;
+          float R0 = f == 0 ? 4.0 + 320.0 * (1.0 - pow(1.0 - clamp(age / 1.6, 0.0, 1.0), 3.0))
+                            : (f == 1 ? 205.0 : 125.0) * age;
+          R0 *= B.w;
+          float w = (f == 0 ? 5.0 : f == 1 ? 9.0 : 17.0) * B.w;
+          float x = (s - R0) / w;
+          if (abs(x) > 3.5) continue;
+          float decay = B.z * exp(-age * (f == 2 ? 1.0 : 1.5)) * exp(-s / (280.0 * B.w)) * (f == 2 ? 0.65 : 1.0);
+          if (!hasG) { g = sdRRGrad(p, R, B.x); hasG = true; }
+          float env = exp(-x * x);
+          dn -= g * decay * env * (-2.0 * x * sin(x * 2.4) + 2.4 * cos(x * 2.4)) / w * 2.2;
+          glow += decay * env * (f == 0 ? 1.0 : 0.45);
+        }
+      }
+      return dn;
+    }
+
     // D: card bodies are drawn here, beneath the SVG text, with the exact original fills
     vec3 cardFill(vec4 R, vec4 B, vec3 under, vec2 p) {
       if (B.w > 0.5) return mix(vec3(1.0), vec3(240.0, 243.0, 246.0) / 255.0, clamp((p.y - R.y) / R.w, 0.0, 1.0));
@@ -295,8 +366,17 @@
         float k = uBuild.z * exp(-d / 120.0);
         c = mix(c, uTint, clamp(k * (0.10 + 0.40 * ring), 0.0, 0.5));
       }
-      // the passing energy reflects on the glossy card face
-      if (uPoint.w > 0.002) c = mix(c, uTint, uPoint.w * exp(-length(p - uPoint.xy) / 46.0) * 0.38);
+      // the passing energy reflects on the glossy card face, with a caustic shimmer
+      if (uPoint.w > 0.002) {
+        float k = uPoint.w * exp(-length(p - uPoint.xy) / 46.0);
+        float cs = caustic((p - uFlow * uTime * 26.0) / 80.0, uTime * 1.1);
+        c = mix(c, uTint, clamp(k * (0.30 + 0.45 * cs), 0.0, 0.6));
+      }
+      // synchronized pulse (related management / support units, completion sweep)
+      if (Fx.z > 0.001) {
+        c = mix(c, uTint, clamp(Fx.z * (0.10 + 0.42 * exp(-max(sIn, 0.0) / 9.0)), 0.0, 0.55));
+        c = mix(c, uCyan, Fx.z * exp(-pow((sIn - 1.4) / 1.3, 2.0)) * 0.5);   // light running along the inner edge
+      }
       return c;
     }
 
@@ -311,11 +391,12 @@
         orig = mix(orig, uCyan, 0.055 * uLaneOn[i] * clamp(0.5 - sdRR(p, uLane[i], 10.0) / uPx, 0.0, 1.0)); }
     #endif
 
-      float cm = 0.0, cs = 1e5, ci = -1.0;
+      float cm = 0.0, cs = 1e5, ci = -1.0, nearS = 1e5;
       vec4 cR = vec4(0.0), cB = vec4(0.0), cFx = vec4(0.0, -1.0, 0.0, 0.0);
       for (int i = 0; i < MAXN; i++) { if (i >= uNodeCount) break;
         float s = sdRR(p, uNode[i], uNodeB[i].x);
         float c = (1.0 - smoothstep(-0.5 * uPx, 0.5 * uPx, s)) * uNodeB[i].z;
+        if (uNodeB[i].z > 0.5) nearS = min(nearS, max(s, 0.0));
         if (c > cm) { cm = c; cs = s; ci = float(i); cR = uNode[i]; cB = uNodeB[i]; cFx = uNodeFx[i]; }
       }
     #if MODE == 4
@@ -413,6 +494,9 @@
       // ---- cinematic flow: satin surface that reacts to every moving light ----
       float fine = 1.0 - smoothstep(0.5, 1.4, uPx);
       n = normalize(n + vec3((vec2(noise(p * 0.9), noise(p * 0.9 + 31.0)) - 0.5) * 0.2 * fine * inS, 0.0));
+      float rg;
+      vec2 rdn = rippleField(p, rg);
+      n = normalize(n + vec3(rdn * inS, 0.0));
       diff = max(dot(n, L), 0.0) * sh; hemi = 0.5 + 0.5 * n.z;
       float lit = (0.66 * hemi * ao + 0.34 * diff) / (0.66 + 0.34 * L.z);
       col = orig * lit;
@@ -426,11 +510,21 @@
         float vis = marchVis(vec3(p, h + 0.2), Lp, 8);
         col += uTint * max(dot(n, Lv / d), 0.0) / (1.0 + pow(d / 40.0, 2.0)) * vis * AB.z * (1.0 - smoothstep(100.0, 200.0, dA)) * 0.32;
       }
-      if (uShockT >= 0.0 && uShockT < 1.6) {   // the shockwave lights the surface as it passes
-        float t = uShockT / 1.6, R = 4.0 + 320.0 * (1.0 - pow(1.0 - t, 3.0)), x = sAct - R;
-        float ring = exp(-pow(x / 3.0, 2.0)), wake = exp(-pow((x + 16.0) / 16.0, 2.0)) * step(x, 0.0);
-        float a = pow(1.0 - t, 1.4) * inS * step(0.0, sAct);
-        col = mix(col, uTint, clamp((ring * 0.45 + wake * 0.22) * a, 0.0, 0.6)) + vec3(0.9, 0.97, 1.0) * ring * a * 0.08;
+      // ripple fronts: light carried by the wave + reflections of a soft studio light on its slopes
+      vec3 Hs = normalize(normalize(vec3(0.25, -0.45, 1.0)) + V);
+      col += vec3(0.86, 0.94, 1.0) * max(pow(max(dot(n, Hs), 0.0), 90.0) - pow(Hs.z, 90.0), 0.0) * 0.9 * inS;
+      col = mix(col, uTint, clamp(rg * 0.38 * inS, 0.0, 0.5)) + vec3(0.9, 0.97, 1.0) * rg * 0.05 * inS;
+      // dynamic caustics: advected with the energy, occluded by the real geometry,
+      // and banded along nearby card edges where the light rebounds
+      float cw = rg * 0.5 + eI * exp(-de / 34.0) * 0.6;
+      if (uPoint.w > 0.002) cw += uPoint.w * exp(-length(p - uPoint.xy) / 120.0) * marchVis(vec3(p, h + 0.3), uPoint.xyz, 7);
+      for (int j = 0; j < 2; j++) if (uAreaB[j].z > 0.002) cw += uAreaB[j].z * exp(-max(sdRR(p, uArea[j], uAreaB[j].x), 0.0) / 70.0) * 0.3;
+      if (cw > 0.004) {
+        vec2 adv = uFlow * uTime * 26.0;
+        float c1 = caustic((p - adv) / 110.0, uTime * 0.9), c2 = caustic((p - adv * 0.6) / 64.0 + 0.31, uTime * 1.3);
+        float bands = pow(0.5 + 0.5 * sin(nearS * 0.5 - uTime * 6.0), 8.0) * exp(-nearS / 16.0);
+        float cl = (c1 * 0.6 + c2 * 0.4) * max(dot(n, normalize(vec3(-uFlow * 0.3, 1.0))), 0.0) + bands * 0.7;
+        col = mix(col, uTint, clamp(cl * cw * 0.55 * inS, 0.0, 0.45)) + vec3(0.9, 0.97, 1.0) * cl * cw * 0.10 * inS;
       }
       col += uTint * eI * exp(-de / 8.0) * 0.32;
       if (uPoint.w > 0.002) {   // silver reflections of the travelling energy in the satin
@@ -493,6 +587,7 @@
   // Dimensional energy: liquid in a channel (a), plasma in a glass tube (b), double helix (c).
   const RIBBON_FS = `
     uniform float uLen, uHW, uTime, uPass, uAmb, uHead, uAct, uFlare, uFlareR;
+    uniform vec2 uComp;          // D: completion pulse (head position along this connector, intensity)
     uniform vec3 uCyan;
     varying vec2 vUV;
     float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
@@ -546,6 +641,10 @@
         return;
       }
       I = uAct * core * 0.45 * smoothstep(-2.0, 1.0, behind) + flare * 0.6;
+      if (uComp.y > 0.001) {   // completion: a bright packet sweeps the finished path, leaving it lit
+        float pk = exp(-pow((uc - uComp.x) / 16.0, 2.0)) * step(0.0, u) * step(u, uLen);
+        I += uComp.y * (pk * (core * 3.2 + exp(-d * 0.3) * 1.3) + smoothstep(0.0, 6.0, uComp.x - uc) * (core * 0.8 + exp(-d * 0.5) * 0.25));
+      }
       c = mix(uCyan, hot, 0.4);
     #else
       // double helix strands with depth: the front strand is bright and thick, the back one dim
@@ -689,6 +788,12 @@
     uniform sampler2D tPath;     // connector samples: row = edge, 256 columns of xy
     uniform float uRow, uLen, uTime, uHead, uTail, uI, uPx, uExt;
     varying float vA, vSide, vFam;
+    float h11(float x) { return fract(sin(x * 127.1 + 311.7) * 43758.5453); }
+    float vnoise(vec2 p) {
+      vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      float a = h11(i.x + i.y * 57.0), b = h11(i.x + 1.0 + i.y * 57.0), c = h11(i.x + (i.y + 1.0) * 57.0), d = h11(i.x + 1.0 + (i.y + 1.0) * 57.0);
+      return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    }
     vec2 tap(int i) { return texelFetch(tPath, ivec2(i, int(uRow)), 0).xy; }
     vec2 pathAt(float u) {
       float f = clamp(u / uLen, 0.0, 1.0) * 255.0, i = floor(f);
@@ -699,7 +804,8 @@
     }
     void main() {
       float seed = iData.x, spd = iData.y, lane = iData.z, fam = iData.w;
-      float speed = (fam < 0.5 ? 250.0 : fam < 1.5 ? 165.0 : 115.0) * spd;
+      float hv = h11(seed * 91.7), hs = h11(seed * 53.3), hl = h11(seed * 17.9);
+      float speed = (fam < 0.5 ? 250.0 : fam < 1.5 ? 165.0 : 115.0) * spd * (0.75 + 0.5 * hv);   // variable velocity
       float trail = fam < 0.5 ? 24.0 : fam < 1.5 ? 40.0 : 64.0;
       float span = uLen + uExt * 2.0 + trail + 20.0;
       float uh = mod(seed * span + uTime * speed, span) - uExt - 10.0;
@@ -711,9 +817,13 @@
       float off = fam < 0.5 ? lane * 1.1
                 : fam < 1.5 ? 3.4 * sin(u * 0.15 + seed * 6.283 + uTime * 4.0) * lane
                 : lane * 5.5 * sin(u * 0.05 + seed * 20.0);
-      float w = max((fam < 0.5 ? 1.25 : fam < 1.5 ? 1.0 : 0.8) * (1.0 - aS * 0.65), uPx * 0.9);
+      off += (vnoise(vec2(u * 0.07 + seed * 31.0, uTime * 1.6)) - 0.5) * (fam < 0.5 ? 1.6 : 2.8);       // turbulence
+      float size = 0.65 + 0.8 * hs;                                                                   // variable size
+      float life = 0.35 + 0.65 * hl, age = fract(h11(seed * 7.7) + uTime / life);                     // variable lifetime
+      float lifeEnv = smoothstep(0.0, 0.12, age) * (1.0 - smoothstep(0.72, 1.0, age));
+      float w = max((fam < 0.5 ? 1.25 : fam < 1.5 ? 1.0 : 0.8) * size * (1.0 - aS * 0.65), uPx * 0.9);
       vec2 pos = p + nrm * (off + aSide * w);
-      vA = vis * pow(1.0 - aS, 1.5) * uI * (fam < 0.5 ? 1.1 : fam < 1.5 ? 1.35 : 1.6);
+      vA = vis * pow(1.0 - aS, 1.5) * uI * (fam < 0.5 ? 1.1 : fam < 1.5 ? 1.35 : 1.6) * mix(0.35, 1.0, lifeEnv) * (0.7 + 0.45 * size);
       vSide = aSide; vFam = fam;
       gl_Position = projectionMatrix * viewMatrix * vec4(pos.x, -pos.y, 10.0, 1.0);
     }`;
@@ -913,7 +1023,8 @@
       uEdgeAct: { value: v4s(MAXE) }, uActRect: { value: new THREE.Vector4() }, uActB: { value: new THREE.Vector2(10, -1) },
       uActDur: { value: MODE.actDur }, uCyan: { value: CYAN }, uTint: { value: TINT },
       uNodeFx: { value: v4s(MAXN).map(v => v.set(0, -1, 0, 0)) }, uBuild: { value: new THREE.Vector4() }, uShockT: { value: -1 },
-      uLaneOn: { value: new Array(MAXL).fill(0) }
+      uLaneOn: { value: new Array(MAXL).fill(0) },
+      uRipRect: { value: v4s(6) }, uRipB: { value: v4s(6) }, uRipCount: { value: 0 }, uFlow: { value: new THREE.Vector2(1, 0) }
     }, geo);
     const pad = 2000;
     const surface = new THREE.Mesh(new THREE.PlaneGeometry(W + pad * 2, H + pad * 2),
@@ -957,8 +1068,8 @@
       const g = ribbon(e);
       const base = () => ({ uLen: { value: e.len }, uHW: { value: HW }, uTime: time, uCyan: { value: CYAN }, uOff: { value: new THREE.Vector2() },
         uAmb: { value: 0 }, uHead: { value: 0 }, uAct: { value: 0 }, uFlare: { value: 0 }, uFlareR: { value: 4 } });
-      const ambU = Object.assign(base(), { uPass: { value: 0 } });
-      const actU = Object.assign(base(), { uPass: { value: 1 } });
+      const ambU = Object.assign(base(), { uPass: { value: 0 }, uComp: { value: new THREE.Vector2() } });
+      const actU = Object.assign(base(), { uPass: { value: 1 }, uComp: { value: new THREE.Vector2() } });
       const amb = new THREE.Mesh(g, new THREE.ShaderMaterial(Object.assign({ defines, uniforms: ambU, vertexShader: RIBBON_VS, fragmentShader: RIBBON_FS }, PM)));
       amb.renderOrder = 2;
       const act = new THREE.Mesh(g, new THREE.ShaderMaterial(Object.assign({ defines, uniforms: actU, vertexShader: RIBBON_VS, fragmentShader: RIBBON_FS }, ADD)));
@@ -1001,7 +1112,7 @@
       for (let i = 0; i < 140; i++) inst.push([rnd(), 0.7 + rnd() * 0.5, rnd() > 0.5 ? 1 : -1, 2]);      // outer sparks
       const streamU = { tPath: { value: tPath }, uRow: { value: 0 }, uLen: { value: 1 }, uTime: time, uHead: { value: -99 }, uTail: { value: -99 },
         uI: { value: 0 }, uPx: { value: 1 }, uExt: { value: CINE.ext }, uCyan: { value: CYAN } };
-      const stream = new THREE.Mesh(trailGeometry(10, inst), new THREE.ShaderMaterial(Object.assign({ uniforms: streamU, vertexShader: STREAM_VS, fragmentShader: TRAIL_FS, side: THREE.DoubleSide }, ADD)));
+      const stream = new THREE.Mesh(trailGeometry(14, inst), new THREE.ShaderMaterial(Object.assign({ uniforms: streamU, vertexShader: STREAM_VS, fragmentShader: TRAIL_FS, side: THREE.DoubleSide }, ADD)));
       stream.frustumCulled = false; stream.visible = false;
       const spInst = [];
       for (let i = 0; i < 380; i++) spInst.push([rnd(), rnd(), rnd() > 0.5 ? 1 : -1, 1]);
@@ -1014,12 +1125,25 @@
         m.scale.set(kind ? 180 : 360, kind ? 180 : 240, 1); m.visible = false;
         return { m, u };
       };
-      const flare = pfx(0), core = pfx(1);
-      sceneE.add(stream, spiral, flare.m, core.m);
-      cine = { tPath, stream, streamU, spiral, spiralU, flare, core,
+      const flare = pfx(0), core = pfx(1), dstCore = pfx(1);
+      // energy accumulating at the destination's entry while the stream arrives
+      const dstU = { uC: { value: new THREE.Vector2() }, uDir: { value: new THREE.Vector2(1, 0) }, uTime: time, uLvl: { value: 0 }, uPx: { value: 1 }, uCyan: { value: CYAN } };
+      const dstSpiral = new THREE.Mesh(spiral.geometry, new THREE.ShaderMaterial(Object.assign({ uniforms: dstU, vertexShader: SPIRAL_VS, fragmentShader: TRAIL_FS, side: THREE.DoubleSide }, ADD)));
+      dstSpiral.frustumCulled = false; dstSpiral.visible = false;
+      sceneE.add(stream, spiral, flare.m, core.m, dstCore.m, dstSpiral);
+      const stepIds = nodeIds.filter(id => nodes[id].kind === 'step');
+      cine = { tPath, stream, streamU, spiral, spiralU, flare, core, dstCore, dstSpiral, dstU,
         build: null,     // { node, edge, t0, lvl, released }
         flow: null,      // { x, p, ended, drain }
-        arrival: null }; // { x, y, t }
+        arrival: null,   // { x, y, t }
+        dst: null,       // { x, y, dx, dy, lvl }
+        rel: deriveRelations(nodes, lanes, C.groups || {}),
+        ripples: [],     // { idx, age, amp, scale }
+        pending: [],     // relation pulses waiting for the wavefront: { idx, at, w }
+        pulse: {},       // nodeIdx -> { t, w }
+        path: [],        // walkthrough path since the last reset: { kind: 'node'|'edge', ref }
+        comp: null,      // completion sequence
+        lastStep: stepIds.sort((a, b) => (nodes[a].data.order || 0) - (nodes[b].data.order || 0)).pop() };
     }
 
     // ---------- post: bloom on the energy buffer only ----------
@@ -1069,6 +1193,21 @@
       for (const k in glow) if (k !== id) glow[k].target = 0;
       (glow[id] = glow[id] || { v: 0 }).target = 1;
       if (nodeIndex[id] != null) act = { idx: nodeIndex[id], t: 0 };
+      if (cine && nodeIndex[id] != null) {
+        const i = nodeIndex[id];
+        cine.path.push({ kind: 'node', ref: i });
+        // main ripple (in step with the shockwave), then each related block lights up the moment the front reaches it
+        cine.ripples.push({ idx: i, age: -CINE.shockDelay, amp: 1, scale: 1 });
+        const A = nodes[id], rel = cine.rel[id] || {};
+        Object.keys(rel).forEach(rid => {
+          if (nodeIndex[rid] == null) return;
+          const B = nodes[rid];
+          const dx = Math.max(0, A.x - (B.x + B.w), B.x - (A.x + A.w)), dy = Math.max(0, A.y - (B.y + B.h), B.y - (A.y + A.h));
+          const d = Math.hypot(dx, dy);
+          const reach = d < 320 ? 1.6 * (1 - Math.cbrt(1 - Math.max(0, d - 4) / 320)) : 1.6 + (d - 320) / 120;
+          cine.pending.push({ idx: nodeIndex[rid], at: clock + CINE.shockDelay + reach, w: rel[rid].w });
+        });
+      }
     }
     function onTravel(id, p, phase) {
       if (!started) { started = true; startedAt = clock; }
@@ -1076,7 +1215,14 @@
       if (!x) return;
       if (phase === 'start') {
         travel = { id, p: 0, ended: false }; x.act_v = 1; x.head = 0;
-        if (cine) { if (cine.build) cine.build.released = true; cine.flow = { x, p: 0, ended: false, drain: 0 }; }
+        if (cine) {
+          if (cine.build) cine.build.released = true;
+          cine.flow = { x, p: 0, ended: false, drain: 0 };
+          cine.path.push({ kind: 'edge', ref: x });
+          const [ex, ey] = x.e.at(1), [px, py] = x.e.at(Math.max(0, 1 - 4 / x.e.len));
+          const dl = Math.hypot(ex - px, ey - py) || 1;
+          cine.dst = { x: ex, y: ey, dx: (ex - px) / dl, dy: (ey - py) / dl, lvl: 0 };
+        }
       } else if (travel && travel.id === id) {
         travel.p = p; x.head = p * x.e.len;
         if (phase === 'end') {
@@ -1090,13 +1236,24 @@
       }
     }
     // D: the tour announces how long a node stays active and what follows → schedule the build-up
-    function onDwell(id, dur, next) {
+    function onDwell(id, dur, next, hold) {
       if (!cine || nodeIndex[id] == null) return;
+      // reaching the last process step closes the workflow: hold a little longer for the completion sweep
+      const completes = id === cine.lastStep && cine.path.some(s => s.kind === 'edge');
+      if (completes) {
+        if (hold) hold.extra = CINE.compHold;
+        let pos = 0;
+        const seq = cine.path.map(s => { const len = s.kind === 'edge' ? s.ref.e.len : 40; const it = Object.assign({ start: pos, len }, s); pos += len; return it; });
+        cine.comp = { t: -CINE.compDelay, seq, total: pos, rippled: false };
+      }
       cine.build = next && edgeById[next]
-        ? { node: nodeIndex[id], edge: edgeById[next], t0: clock + Math.max(0.3, dur - CINE.build), lvl: 0, released: false }
+        ? { node: nodeIndex[id], edge: edgeById[next], t0: clock + Math.max(0.3, dur + (completes ? CINE.compHold : 0) - CINE.build), lvl: 0, released: false }
         : null;
     }
-    function onClear() { for (const k in glow) glow[k].target = 0; }
+    function onClear() {
+      for (const k in glow) glow[k].target = 0;
+      if (cine) cine.path = [];   // the completion sweep (if running) keeps its own copy and fades out on its own
+    }
     function onPlaying(on) { playing = on; }
     let speed = hub.getSpeed ? hub.getSpeed() : 1;   // effects run on the walkthrough clock
     function onSpeed(s) { speed = s; }
@@ -1230,11 +1387,80 @@
           C2.flare.m.visible = a.t < CINE.flareDur;
           if (a.t >= CINE.flareDur) C2.arrival = null;
         } else C2.flare.m.visible = false;
+
+        // energy accumulating at the destination during the last part of the transfer
+        const ds = C2.dst;
+        if (ds && !reduced) {
+          const fl = C2.flow;
+          const target = fl && !fl.ended ? clamp01((fl.x.head / fl.x.e.len - 0.45) / 0.55) : 0;
+          ds.lvl = target > ds.lvl ? target : Math.max(0, ds.lvl - adt / 0.55);
+          const l = ds.lvl * ds.lvl * (3 - 2 * ds.lvl);
+          C2.dstCore.m.position.set(ds.x, -ds.y, 10); C2.dstCore.u.uC.value.set(ds.x, ds.y); C2.dstCore.u.uLvl.value = l * 0.85;
+          C2.dstU.uC.value.set(ds.x, ds.y); C2.dstU.uDir.value.set(-ds.dx, -ds.dy); C2.dstU.uLvl.value = l; C2.dstU.uPx.value = upx;
+          C2.dstCore.m.visible = C2.dstSpiral.visible = l > 0.001;
+          if (!fl && ds.lvl <= 0) C2.dst = null;
+        } else C2.dstCore.m.visible = C2.dstSpiral.visible = false;
+
+        // flow direction (carries the caustics with the moving energy)
+        if (C2.flow) {
+          const fe = C2.flow.x, u0 = clamp01(fe.head / fe.e.len);
+          const [x1, y1] = fe.e.at(Math.max(0, u0 - 0.05)), [x2, y2] = fe.e.at(Math.min(1, u0 + 0.05));
+          const l = Math.hypot(x2 - x1, y2 - y1) || 1;
+          surfU.uFlow.value.set((x2 - x1) / l, (y2 - y1) / l);
+        }
+
+        // ripple field sources; related blocks pulse when the wavefront reaches them and answer with a smaller ripple
+        for (let i = C2.pending.length - 1; i >= 0; i--) {
+          const q = C2.pending[i];
+          if (clock < q.at) continue;
+          C2.pulse[q.idx] = { t: 0, w: q.w };
+          C2.ripples.push({ idx: q.idx, age: 0, amp: 0.32 * q.w, scale: 0.5 });
+          C2.pending.splice(i, 1);
+        }
+        C2.ripples.forEach(r => { r.age += adt; });
+        C2.ripples = C2.ripples.filter(r => r.age < 3.2).slice(-6);
+        const rr = reduced ? [] : C2.ripples;
+        surfU.uRipCount.value = rr.length;
+        rr.forEach((r, k) => { surfU.uRipRect.value[k].copy(geo.uNode.value[r.idx]); surfU.uRipB.value[k].set(geo.uNodeB.value[r.idx].x, r.age, r.amp, r.scale); });
+        const pz = {};
+        for (const k in C2.pulse) {
+          const q = C2.pulse[k];
+          q.t += adt;
+          pz[k] = (1 - Math.exp(-q.t * 12)) * Math.exp(-q.t * 1.3) * q.w;
+          if (q.t > 4) delete C2.pulse[k];
+        }
+
+        // completion: one pulse sweeps the finished path (connectors and cards in order), holds, then fades
+        const compE = new Map(), compN = {};
+        const cp = C2.comp;
+        if (cp && !reduced) {
+          cp.t += adt;
+          if (cp.t >= 0) {
+            const sw = CINE.compSweep, x = Math.min(1, cp.t / sw);
+            const pos = cp.total * (0.5 - 0.5 * Math.cos(Math.PI * x));
+            const lv = cp.t < sw + CINE.compStay ? 1 : Math.max(0, 1 - (cp.t - sw - CINE.compStay) / CINE.compFade);
+            const level = lv * lv * (3 - 2 * lv);
+            cp.seq.forEach(it => {
+              const passed = pos - it.start;
+              if (passed < 0) return;
+              if (it.kind === 'edge') compE.set(it.ref, { head: Math.min(it.len + 20, passed), I: level });
+              else compN[it.ref] = Math.max(compN[it.ref] || 0, level * (0.5 + 0.5 * Math.exp(-(passed / cp.total) * sw * 3)));
+            });
+            if (x >= 1 && !cp.rippled) {   // a broad, gentle closing wave from the final card
+              cp.rippled = true;
+              const lastN = cp.seq.slice().reverse().find(it => it.kind === 'node');
+              if (lastN) C2.ripples.push({ idx: lastN.ref, age: 0, amp: 0.5, scale: 1.25 });
+            }
+            if (level <= 0) C2.comp = null;
+          }
+        }
+        C2.compE = compE;
+        nodeIds.forEach((id, i) => { surfU.uNodeFx.value[i].z = reduced ? 0 : Math.max(pz[i] || 0, compN[i] || 0); });
       }
 
       // energy
       if (started) ambient = Math.min(1, ambient + dt * 0.8);
-      let energy = actMesh.visible || (cine && (cine.stream.visible || cine.spiral.visible || cine.flare.m.visible));
+      let energy = actMesh.visible || (cine && (cine.stream.visible || cine.spiral.visible || cine.flare.m.visible || cine.dstCore.m.visible));
       E.forEach((x, k) => {
         x.ambU.uAmb.value = ambient;
         if (x.shU) x.shU.uA.value = 0.13 * ambient;
@@ -1242,13 +1468,16 @@
         else x.act_v = Math.max(0, x.act_v - adt / 1.6);
         if (x.flareT >= 0) { x.flareT += adt; if (x.flareT > 0.7) x.flareT = -1; }
         const ft = x.flareT >= 0 ? x.flareT / 0.7 : 1;
-        const on = !reduced && (x.act_v > 0.001 || x.flareT >= 0);
+        const ce = cine && cine.compE ? cine.compE.get(x) : null, cI = ce ? ce.I : 0;
+        const on = !reduced && (x.act_v > 0.001 || x.flareT >= 0 || cI > 0.001);
         x.act.visible = on;
         x.actU.uAct.value = x.act_v;
         x.actU.uHead.value = x.head;
         x.actU.uFlare.value = x.flareT >= 0 ? 1 - ft : 0;
         x.actU.uFlareR.value = 3 + 9 * (1 - Math.pow(1 - ft, 3));
-        surfU.uEdgeAct.value[k].set(reduced ? 0 : x.act_v, x.head, x.actU.uFlare.value, x.e.len);
+        x.actU.uComp.value.set(ce ? ce.head : 0, cI);
+        if (cI * 1.3 > x.act_v) surfU.uEdgeAct.value[k].set(reduced ? 0 : cI * 1.3, ce.head, x.actU.uFlare.value, x.e.len);
+        else surfU.uEdgeAct.value[k].set(reduced ? 0 : x.act_v, x.head, x.actU.uFlare.value, x.e.len);
         energy = energy || on;
       });
       const P = surfU.uPoint.value;
@@ -1289,7 +1518,7 @@
       ro.disconnect();
       hub.off('activate', onActivate); hub.off('travel', onTravel); hub.off('clear', onClear); hub.off('playing', onPlaying); hub.off('dwell', onDwell); hub.off('speed', onSpeed);
       if (CIN && hub.setPace) hub.setPace(1);
-      if (cine) { cine.tPath.dispose(); [cine.stream, cine.spiral, cine.flare.m, cine.core.m].forEach(m => m.geometry.dispose()); }
+      if (cine) { cine.tPath.dispose(); [cine.stream, cine.spiral, cine.flare.m, cine.core.m, cine.dstCore.m].forEach(m => m.geometry.dispose()); }
       E.forEach(x => x.g.dispose());
       [sceneS, sceneE].forEach(sc => sc.traverse(o => { if (o.material) o.material.dispose(); }));
       [rtS, rtE, rtH, rtAO, rtHl, rtAOl].concat(bloomRT).forEach(r => r.dispose());
@@ -1307,7 +1536,9 @@
       detach, mode: modeKey, name: MODE.name,
       /* read-only snapshot of the cinematic timeline (for verification) */
       state: () => cine && { build: cine.build && +cine.build.lvl.toFixed(2), flow: cine.flow && { edge: cine.flow.x.id, head: +cine.streamU.uHead.value.toFixed(1), tail: +cine.streamU.uTail.value.toFixed(1), I: +cine.streamU.uI.value.toFixed(2) },
-        stream: cine.stream.visible, flare: cine.flare.m.visible, shock: surfU.uShockT.value, scan: act && +(surfU.uNodeFx.value[act.idx].y).toFixed(2) }
+        stream: cine.stream.visible, flare: cine.flare.m.visible, shock: surfU.uShockT.value, scan: act && +(surfU.uNodeFx.value[act.idx].y).toFixed(2),
+        ripples: surfU.uRipCount.value, pulses: nodeIds.filter((id, i) => surfU.uNodeFx.value[i].z > 0.05), dst: cine.dstCore.m.visible, comp: cine.comp && +cine.comp.t.toFixed(2) },
+      relations: () => cine && cine.rel
     };
   }
 
