@@ -329,7 +329,7 @@
 
       U.htmlEl('h3', null, 'Албан ёсны хуудсууд', left);
       const cards = U.htmlEl('div', 'src-cards', null, left);
-      const entries = [['order', 'Тушаал', SOURCES.order], ['cover', 'Хавсралт №2 · нүүр', SOURCES.cover], ['unified', 'Хавсралт №1', SOURCES.unified]];
+      const entries = [['order', 'Тушаал', SOURCES.order], ['unified', 'Хавсралт №1', SOURCES.unified], ['cover', 'Хавсралт №2 · нүүр', SOURCES.cover]];
       entries.forEach(([key, kicker, s]) => {
         const c = U.htmlEl('button', 'src-card', null, cards);
         c.type = 'button';
@@ -378,17 +378,10 @@
     function showSource(viewer, key) {
       const s = SOURCES[key];
       viewer.innerHTML = '';
-      const doc = U.htmlEl('article', 'src-doc', null, viewer);
+      viewer.classList.toggle('src-viewer--scan', key === 'order');   // the order: original scan only, centred and large
+      const doc = key === 'order' ? null : U.htmlEl('article', 'src-doc', null, viewer);
       if (key === 'order') {
-        U.htmlEl('p', 'src-doc__company', s.company, doc);
-        const meta = U.htmlEl('p', 'src-doc__meta', null, doc);
-        s.meta.forEach(m => U.htmlEl('span', null, m, meta));
-        U.htmlEl('h4', null, s.subject, doc);
-        U.htmlEl('p', null, s.preamble, doc);
-        const ol = U.htmlEl('ol', null, null, doc);
-        s.items.forEach(t => U.htmlEl('li', null, t, ol));
-        U.htmlEl('p', 'src-doc__signer', s.signer, doc);
-        U.htmlEl('p', 'src-doc__note', s.review, doc);
+        // no transcription: the official scan is shown as is
       } else if (key === 'cover') {
         const cover = U.htmlEl('div', 'src-cover', null, doc);
         U.htmlEl('p', 'src-cover__company', s.company, cover);
@@ -409,14 +402,14 @@
       img.src = s.scan;
       img.alt = 'Эх скан, PDF х.' + s.page;
       U.htmlEl('figcaption', null, 'Эх скан · PDF х.' + s.page + ' (эргүүлж зассан)', fig);
-      gsap.from([doc, fig], { opacity: 0, y: 14, duration: dur(0.5), stagger: 0.08, ease: 'power2.out' });
+      gsap.from(doc ? [doc, fig] : [fig], { opacity: 0, y: 14, duration: dur(0.5), stagger: 0.08, ease: 'power2.out' });
     }
 
     // view: 'order' (Тушаал) · 'annex2' (Хавсралт №2: cover + full process list) · none (as before)
     function showSources(view) {
       if (busy) return;
       if (!sourcesEl.firstChild) buildSources();
-      const card = { order: 0, annex2: 1 }[view];
+      const card = { order: 0, annex1: 1, annex2: 2 }[view];
       if (card != null) srcRefs.cards.children[card].click();
       if (view === 'annex2') {
         srcRefs.listHead.scrollIntoView({ block: 'start' });
